@@ -325,7 +325,7 @@ test('Wave 36 #7: ST 1.17-1.19 slash commands (/guided, /swipe-go, /swipe-del, /
 });
 
 test('Wave 36 #8: Source invariants, DataMaid whitelist & vite zero-cycle chunk rules', () => {
-  const chatSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   assert.ok(chatSrc.includes('data-tavern-header-actions="slim"'));
   assert.ok(chatSrc.includes('data-composer-row="slim"'));
   assert.ok(!chatSrc.includes('\u597d\u611f'), 'TavernChatTab must never contain forbidden status text');
@@ -340,7 +340,7 @@ test('Wave 36 #8: Source invariants, DataMaid whitelist & vite zero-cycle chunk 
   assert.ok(viteSrc.includes("return 'tavern-script-engine'"));
   assert.ok(viteSrc.includes("return 'tavern-foundation'"));
 
-  const cardsSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8');
+  const cardsSrc = (readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
   assert.ok(cardsSrc.includes('设为主开场'));
 
   const branchTreeSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernBranchTreeModal.tsx'), 'utf8');

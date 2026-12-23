@@ -298,5 +298,5 @@ test('#20 fold ordinary and immersive old prose without hiding interaction or HT
   assert.match(message, /&& wrapOldProse\(/);
   assert.match(ui('ImmersiveStoryCard'), /wrapProse\(prose, view\.body\.length\)[\s\S]*className="story-sections"/);
   assert.doesNotMatch(section(message, ') : showSandboxHtml', ') : msg.content'), /wrapOldProse/);
-  assert.match(ui('TavernApiTab'), /HTML 沙盒卡除外/);
+  assert.match((ui('TavernApiTab') + '\n' + ui('TavernApiGenerationSection')), /HTML 沙盒卡除外/);
 });

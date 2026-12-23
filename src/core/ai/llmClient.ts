@@ -1223,7 +1223,7 @@ export class LLMClient {
             : undefined,
           onReasoningDelta: runtimeOptions?.onReasoningDelta,
         };
-        const nativeResult = await (activeProtocol === 'anthropic'
+        const runNativeCall = () => (activeProtocol === 'anthropic'
           ? callOrStreamAnthropicAPI(nativeParams)
           : activeProtocol === 'gemini'
             ? callOrStreamGeminiAPI(nativeParams)
@@ -1251,7 +1251,8 @@ export class LLMClient {
                   banEosToken: this.generation.banEosToken,
                 },
                 Boolean(onTextDelta),
-              )).catch((error: unknown) => {
+              ));
+        const nativeResult = await runNativeCall().catch(async (error: unknown) => {
           if (signal?.aborted) throw error;
           if (error instanceof LlmStreamInterrupted) {
             throw new LlmStreamInterrupted(error.message,
@@ -1259,6 +1260,11 @@ export class LLMClient {
           }
           const combinedPartial = mergeLlmReplySegments(preservedNativeReply, nativePartial);
           if (combinedPartial) throw new LlmStreamInterrupted(error instanceof Error ? error.message : String(error), combinedPartial, true);
+          if ((activeProtocol === 'anthropic' || activeProtocol === 'gemini') && hasImageParts(apiMessages) && isMultimodalUnsupportedError(error)) {
+            console.warn('⚠️ 原生模型通道拒绝多模态图片，已自动降级为纯文本重试');
+            degradeApiMessagesToText(apiMessages);
+            return await runNativeCall();
+          }
           throw error;
         });
 
@@ -1282,6 +1288,7 @@ export class LLMClient {
             ...(sumOpt(prev?.totalTokens, nextU.totalTokens) !== undefined ? { totalTokens: sumOpt(prev?.totalTokens, nextU.totalTokens) } : {}),
             ...(sumOpt(prev?.cachedTokens, nextU.cachedTokens) !== undefined ? { cachedTokens: sumOpt(prev?.cachedTokens, nextU.cachedTokens) } : {}),
             ...(sumOpt(prev?.cacheCreationTokens, nextU.cacheCreationTokens) !== undefined ? { cacheCreationTokens: sumOpt(prev?.cacheCreationTokens, nextU.cacheCreationTokens) } : {}),
+            ...(sumOpt(prev?.reasoningTokens, nextU.reasoningTokens) !== undefined ? { reasoningTokens: sumOpt(prev?.reasoningTokens, nextU.reasoningTokens) } : {}),
           };
         }
         for (const c of nativeResult.citations || []) {
@@ -1591,6 +1598,9 @@ export class LLMClient {
           ...(addOpt(latestUsage?.cacheCreationTokens, message.usage.cacheCreationTokens) !== undefined
             ? { cacheCreationTokens: addOpt(latestUsage?.cacheCreationTokens, message.usage.cacheCreationTokens) }
             : {}),
+          ...(addOpt(latestUsage?.reasoningTokens, message.usage.reasoningTokens) !== undefined
+            ? { reasoningTokens: addOpt(latestUsage?.reasoningTokens, message.usage.reasoningTokens) }
+            : {}),
         };
       }
       if (message.logprobs && message.logprobs.length > 0) latestLogprobs = message.logprobs;
@@ -1855,7 +1865,7 @@ export class LLMClient {
   ): Promise<CompatibleAssistantMessage | null> {
     const rawUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
     if (!rawUrl) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
-    const useResponsesApi = isVolcengineArkPlanApiBaseUrl(rawUrl);
+    const useResponsesApi = isVolcengineArkPlanApiBaseUrl(rawUrl) || /\/responses$/i.test(rawUrl);
     const textOnly = this.generation.protocol === 'text_completion';
     const activeInstruct = !useResponsesApi && (textOnly || (!this.hardwareToolsEnabled && !callCtx.customTools?.length))
       ? (this.generation.instructTemplate && this.generation.instructTemplate !== 'off'
@@ -1894,12 +1904,18 @@ export class LLMClient {
       ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
       ...(callCtx.customTools || []).filter((t) => !hwNames || !hwNames.has(String((t as any)?.function?.name || ''))),
     ];
-    let includeTopP = !useResponsesApi;
+    const isOfficialOpenAiEndpoint = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
+    const isOpenAiMaxCompletionModel = isOfficialOpenAiEndpoint && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim());
+    let useMaxCompletionTokens = !useResponsesApi && !compiledInstruct && isOpenAiMaxCompletionModel;
+    let includeTemperature = !(isOpenAiMaxCompletionModel && /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim()));
+    let includeTopP = !useResponsesApi && includeTemperature;
     let includeExtraParams = !useResponsesApi;
     let includeOpenRouterCache = !useResponsesApi && !compiledInstruct && this.generation.enablePromptCache === true;
     let includeLogprobs = !useResponsesApi && !compiledInstruct && this.generation.enableLogprobs === true;
     let includeWebSearch = !useResponsesApi && !compiledInstruct && this.generation.enableWebSearch === true;
     let includeInlineImages = !useResponsesApi && !compiledInstruct && this.generation.requestInlineImages === true;
+    let swappedMaxCompletionTokens = false;
+    let droppedTemperature = false;
     let droppedPenalty = false;
     let droppedStop = false;
     let droppedTopP = false;
@@ -1969,9 +1985,11 @@ export class LLMClient {
               model: this.config.model || 'deepseek-chat',
               messages: wireMessages,
               ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
-              temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+              ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
               ...(includeTopP ? { top_p: this.generation.topP } : {}),
-              max_tokens: this.generation.maxTokens,
+              ...(useMaxCompletionTokens
+                ? { max_completion_tokens: this.generation.maxTokens }
+                : { max_tokens: this.generation.maxTokens }),
               ...penalties,
               ...(activeStop.length > 0 ? { stop: activeStop } : {}),
               ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
@@ -1989,6 +2007,17 @@ export class LLMClient {
       if (resp.ok || useResponsesApi) break;
       let retried = false;
       const isBadRequest = resp.status === 400 || resp.status === 422;
+      if (!swappedMaxCompletionTokens && !useMaxCompletionTokens && !compiledInstruct && isBadRequest && /max_completion_tokens|max_tokens.*unsupported/i.test(responseText)) {
+        useMaxCompletionTokens = true;
+        swappedMaxCompletionTokens = true;
+        retried = true;
+      }
+      if (!droppedTemperature && includeTemperature && isBadRequest && /temperature.*(?:unsupported|not support|only the default|does not support)/i.test(responseText)) {
+        includeTemperature = false;
+        includeTopP = false;
+        droppedTemperature = true;
+        retried = true;
+      }
       if (!droppedInlineImages && includeInlineImages && isBadRequest && /modalit|image.*(?:not support|unsupported|invalid)|output.*image/i.test(responseText)) {
         includeInlineImages = false;
         droppedInlineImages = true;
@@ -2099,7 +2128,7 @@ export class LLMClient {
   ): Promise<CompatibleAssistantMessage> {
     const rawUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
     if (!rawUrl) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
-    if (isVolcengineArkPlanApiBaseUrl(rawUrl)) {
+    if (isVolcengineArkPlanApiBaseUrl(rawUrl) || /\/responses$/i.test(rawUrl)) {
       return this.streamOpenAIResponsesAPI(messages, signal, onTextDelta, includeTools, rawUrl, callCtx);
     }
     const textOnly = this.generation.protocol === 'text_completion';
@@ -2283,7 +2312,13 @@ export class LLMClient {
     ];
     const penalties: Partial<Record<PenaltyParameterKey, number>> = { ...samplingPenaltyFields(this.generation) };
     let activeStop = [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
-    let includeTopP = true;
+    const isOfficialOpenAiStream = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
+    const isStreamMaxCompletionModel = isOfficialOpenAiStream && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim());
+    let useMaxCompletionTokens = !compiledInstruct && isStreamMaxCompletionModel;
+    let includeTemperature = !(isStreamMaxCompletionModel && /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim()));
+    let includeTopP = includeTemperature;
+    let swappedMaxCompletionTokens = false;
+    let droppedTemperature = false;
     let includeStreamOptions = !compiledInstruct;
     let includeExtraParams = true;
     let includeOpenRouterCache = !compiledInstruct && this.generation.enablePromptCache === true;
@@ -2339,9 +2374,11 @@ export class LLMClient {
             ...(includeInlineImages ? { modalities: ['text', 'image'] } : {}),
             model: this.config.model || 'deepseek-chat',
             messages: wireMessages,
-            temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+            ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
             ...(includeTopP ? { top_p: this.generation.topP } : {}),
-            max_tokens: this.generation.maxTokens,
+            ...(useMaxCompletionTokens
+              ? { max_completion_tokens: this.generation.maxTokens }
+              : { max_tokens: this.generation.maxTokens }),
             ...penalties,
             ...(activeStop.length > 0 ? { stop: activeStop } : {}),
             stream: true,
@@ -2363,6 +2400,17 @@ export class LLMClient {
       if (resp.ok || reply) break;
       let retried = false;
       const isBadRequest = resp.status === 400 || resp.status === 422;
+      if (!swappedMaxCompletionTokens && !useMaxCompletionTokens && !compiledInstruct && isBadRequest && /max_completion_tokens|max_tokens.*unsupported/i.test(responseText)) {
+        useMaxCompletionTokens = true;
+        swappedMaxCompletionTokens = true;
+        retried = true;
+      }
+      if (!droppedTemperature && includeTemperature && isBadRequest && /temperature.*(?:unsupported|not support|only the default|does not support)/i.test(responseText)) {
+        includeTemperature = false;
+        includeTopP = false;
+        droppedTemperature = true;
+        retried = true;
+      }
       if (!droppedInlineImages && includeInlineImages && isBadRequest && /modalit|image.*(?:not support|unsupported|invalid)|output.*image/i.test(responseText)) {
         includeInlineImages = false;
         droppedInlineImages = true;

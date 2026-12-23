@@ -147,11 +147,11 @@ test('Wave 26 #6: Vector memory index stats & clear helpers work safely even wit
 });
 
 test('Wave 26 #4, #8, #9, #10 UI & build contract checks + strict zero forbidden string invariant', () => {
-  const chatTab = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatTab = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   const msgItem = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
-  const apiTab = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8');
+  const apiTab = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   const extPanel = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernExtensionsPanel.tsx'), 'utf8');
-  const cardsTab = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8');
+  const cardsTab = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
   const viteCfg = fs.readFileSync(path.resolve(ROOT, 'vite.config.ts'), 'utf8');
   const audioPlayer = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernAudioPlayer.tsx'), 'utf8');
 

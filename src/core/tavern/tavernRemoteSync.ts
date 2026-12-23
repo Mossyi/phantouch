@@ -231,6 +231,8 @@ interface SyncedPresetsPayload {
   cardOverrides?: TavernCardOverrideMap;
   sceneBackgrounds?: TavernSceneBackground[];
   autoBgSwitch?: boolean;
+  dataBankDocs?: unknown[];
+  globalVariables?: Record<string, string>;
   updatedAt: number;
 }
 
@@ -676,6 +678,8 @@ const buildLocalItemPayload = async (
       cardOverrides: loadTavernCardOverridesMap(),
       sceneBackgrounds: loadTavernBackgrounds(),
       autoBgSwitch: isAutoBackgroundSwitchEnabled(),
+      dataBankDocs: await import('./tavernDataBank').then((m) => m.loadTavernDataBankDocs()).catch(() => []),
+      globalVariables: await import('./tavernVariables').then((m) => m.loadGlobalTavernVariables()).catch(() => ({})),
       updatedAt: Date.now(),
     };
     return { payload, updatedAt: payload.updatedAt };
@@ -1580,6 +1584,15 @@ export const pullTavernDataFromNas = async (
               if (typeof remotePresets.autoBgSwitch === 'boolean') {
                 setAutoBackgroundSwitchEnabled(remotePresets.autoBgSwitch);
               }
+              if (Array.isArray(remotePresets.dataBankDocs)) {
+                const dbMod = await import('./tavernDataBank');
+                const dbOk = await runWithoutSyncEcho(() => dbMod.saveTavernDataBankDocsAsync(remotePresets.dataBankDocs as any));
+                if (!dbOk) throw new Error('Data Bank 资料库本地落盘失败，未推进同步状态');
+              }
+              if (remotePresets.globalVariables && typeof remotePresets.globalVariables === 'object' && !Array.isArray(remotePresets.globalVariables)) {
+                const varMod = await import('./tavernVariables');
+                varMod.saveGlobalTavernVariables(remotePresets.globalVariables);
+              }
             } else {
               if (remotePresets.jailbreakConfig) {
                 const localJb = loadTavernJailbreakConfig();
@@ -1647,6 +1660,29 @@ export const pullTavernDataFromNas = async (
                   const bgOk = runWithoutSyncEcho(() => saveTavernBackgrounds([...localBgs, ...missingBgs]));
                   await verifyLargeSave(bgOk, TAVERN_BACKGROUND_LIBRARY_KEY, '场景背景库');
                 }
+              }
+              if (Array.isArray(remotePresets.dataBankDocs) && remotePresets.dataBankDocs.length > 0) {
+                const dbMod = await import('./tavernDataBank');
+                const localDocs = dbMod.loadTavernDataBankDocs();
+                const docIds = new Set(localDocs.map((d) => d.id));
+                const missingDocs = (remotePresets.dataBankDocs as any[]).filter((d) => d && typeof d.id === 'string' && !docIds.has(d.id));
+                if (missingDocs.length > 0) {
+                  const dbOk = await runWithoutSyncEcho(() => dbMod.saveTavernDataBankDocsAsync([...localDocs, ...missingDocs]));
+                  if (!dbOk) throw new Error('Data Bank 资料库合并落盘失败，未推进同步状态');
+                }
+              }
+              if (remotePresets.globalVariables && typeof remotePresets.globalVariables === 'object' && !Array.isArray(remotePresets.globalVariables)) {
+                const varMod = await import('./tavernVariables');
+                const localGlobals = varMod.loadGlobalTavernVariables();
+                let changed = false;
+                const mergedGlobals = { ...localGlobals };
+                for (const [vk, vv] of Object.entries(remotePresets.globalVariables)) {
+                  if (typeof vv === 'string' && !(vk in mergedGlobals)) {
+                    mergedGlobals[vk] = vv;
+                    changed = true;
+                  }
+                }
+                if (changed) varMod.saveGlobalTavernVariables(mergedGlobals);
               }
             }
             result.presetsRestored += 1;

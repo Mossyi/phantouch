@@ -16,8 +16,8 @@ const bundle = buildSync({
   stdin: { contents: Object.entries(paths).map(([name,file]) => 'export * as '+name+' from "./src/core/'+file+'.ts";').join('\n'),
     resolveDir: process.cwd(), loader:'ts' }, platform: 'node', bundle: true, write: false, format:'cjs', logLevel:'error',
 }).outputFiles[0].text;
-const chat = readFileSync('src/components/tavern/TavernChatTab.tsx','utf8');
-const api = readFileSync('src/components/tavern/TavernApiTab.tsx','utf8');
+const chat = (readFileSync('src/components/tavern/TavernChatTab.tsx','utf8') + '\n' + readFileSync('src/components/tavern/tavernSlashExecutor.ts','utf8'));
+const api = (readFileSync('src/components/tavern/TavernApiTab.tsx','utf8') + '\n' + readFileSync('src/components/tavern/TavernApiGenerationSection.tsx','utf8'));
 const parsed = ts.createSourceFile('TavernChatTab.tsx', chat, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const transpile = (code) => ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
 const noop = () => {};

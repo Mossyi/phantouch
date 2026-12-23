@@ -173,12 +173,26 @@ export const blockExternalMediaInMarkup = (
     },
   );
 
-  // 4. CSS url(https://...) / @import "https://..." / @import url(https://...)
+  // 4. HTML background="https://..." 属性与 CSS url(...) / image-set(...) / @import
+  out = out.replace(
+    /((?:^|[\s/])background\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (attrFull, prefix: string, d1: string, d2: string, d3: string) => {
+      const rawVal = (d1 ?? d2 ?? d3 ?? '').trim();
+      if (!isRemoteExternalMediaUrl(rawVal)) return attrFull;
+      blockedUrls.push(rawVal);
+      return `${prefix}""`;
+    },
+  );
   out = out.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s]+))\s*\)/gi, (full, d1: string, d2: string, d3: string) => {
     const rawVal = (d1 ?? d2 ?? d3 ?? '').trim();
     if (!isRemoteExternalMediaUrl(rawVal)) return full;
     blockedUrls.push(rawVal);
     return 'url("")';
+  });
+  out = out.replace(/image-set\(\s*([^)]+)\)/gi, (full, inner: string) => {
+    if (!/(?:https?:\/\/|\/\/)/i.test(inner)) return full;
+    blockedUrls.push(inner.trim().slice(0, 160));
+    return 'image-set("")';
   });
   out = out.replace(/@import\s+(?:"([^"]+)"|'([^']+)')/gi, (full, d1: string, d2: string) => {
     const rawVal = (d1 ?? d2 ?? '').trim();

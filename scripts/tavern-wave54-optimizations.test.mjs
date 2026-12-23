@@ -80,7 +80,7 @@ test('Wave 54 #1 & #2: TavernView keeps TavernChatTab mounted across sub-tabs; c
   assert.match(viewSrc, /isActiveTab=\{activeSubTab === 'chat'\}/);
   assert.match(viewSrc, /aria-hidden=\{activeSubTab !== 'chat'\}/);
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.match(chatSrc, /useOverlayBack as useRootOverlayBack/);
   assert.match(chatSrc, /const useOverlayBack = \(close: \(\) => void, enabled = true\) => useRootOverlayBack\(close, isActiveTab && enabled\);/);
   assert.match(chatSrc, /if \(!isActiveTab\) return;/);
@@ -158,7 +158,7 @@ test('Wave 54 #5, #6 & #7: Scene reply uses key pool + fallback + parity; hardwa
   assert.match(adapterSrc, /Claude 原生流式请求失败[\s\S]{0,220}retryAfterMs/);
   assert.match(adapterSrc, /Gemini 原生流式请求失败[\s\S]{0,220}retryAfterMs/);
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.match(chatSrc, /const runSceneClient = async/);
   assert.match(chatSrc, /sceneFallbackChannel/);
   assert.match(chatSrc, /openRouterQuantizations:\s*channelCfg\.openRouterQuantizations/);
@@ -169,7 +169,7 @@ test('Wave 54 #5, #6 & #7: Scene reply uses key pool + fallback + parity; hardwa
 });
 
 test('Wave 54 #8, #9 & #10: rAF streaming/thinking coalescing, macro gating without double expansion, CJK IME guard & useLayoutEffect composer height', () => {
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.match(chatSrc, /const thinkingRafRef = useRef<number \| null>\(null\)/);
   assert.match(chatSrc, /let pendingRawStream: string \| null = null;/);
   assert.match(chatSrc, /const shouldExpandUserDisplayMacros = !isOOC && preGenCfg\.expandUserInputMacros === 'display_and_prompt';/);
@@ -199,7 +199,7 @@ test('Wave 54 #4 & #11: WorldbookRecommender allows __new__ & keeps checkboxes; 
   assert.match(memSrc, /确定删除章节分卷/);
   assert.match(memSrc, /previousSummary:\s*memoryDraft\.summary\.trim\(\)/);
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.doesNotMatch(chatSrc, /const \[showPersonaSwitcher, setShowPersonaSwitcher\]/);
   assert.doesNotMatch(chatSrc, /useOverlayBack\(\(\) => setShowMemoryModal\(false\), showMemoryModal\)/);
   assert.match(chatSrc, /useOverlayBack\(\(\) => setShowModelArenaModal\(false\), showModelArenaModal\)/);
@@ -277,7 +277,7 @@ test('Wave 54 #13: TavernCardPrompt, TavernSlashRuntimeLite, inline stripRpgTags
   assert.equal(sanitizerMod.sanitizeTavernVisibleContent('你好<!-- RPG {"hp":1} -->世界', false), '你好世界');
 
   // TavernChatTab no longer statically imports tavernCardParser, tavernCardWriter, or tavernSlashCommands values
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.doesNotMatch(chatSrc, /^import\s+\{[^}]*TavernCardParser[^}]*\}\s+from\s+['"]\.\.\/\.\.\/core\/tavern\/tavernCardParser['"]/m);
   assert.doesNotMatch(chatSrc, /^import\s+\{[^}]*buildNpcCardExtractionPrompt[^}]*\}\s+from\s+['"]\.\.\/\.\.\/core\/tavern\/tavernCardWriter['"]/m);
   assert.match(chatSrc, /from '\.\.\/\.\.\/core\/tavern\/tavernCardPrompt'/);

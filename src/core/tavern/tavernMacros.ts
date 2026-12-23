@@ -108,6 +108,16 @@ const MONTH_NAMES_EN = ['January', 'February', 'March', 'April', 'May', 'June', 
 
 const pad2 = (value: number): string => (value < 10 ? `0${value}` : `${value}`);
 
+const formatOrdinalDay = (day: number): string => {
+  const mod100 = day % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
+  const mod10 = day % 10;
+  if (mod10 === 1) return `${day}st`;
+  if (mod10 === 2) return `${day}nd`;
+  if (mod10 === 3) return `${day}rd`;
+  return `${day}th`;
+};
+
 const formatDateTimeSt = (date: Date, pattern: string): string => {
   const yr = date.getFullYear();
   const mo = date.getMonth();
@@ -127,6 +137,7 @@ const formatDateTimeSt = (date: Date, pattern: string): string => {
     M: String(mo + 1),
     dddd: WEEKDAY_NAMES_EN[wk] || '',
     ddd: (WEEKDAY_NAMES_EN[wk] || '').slice(0, 3),
+    Do: formatOrdinalDay(dy),
     DD: pad2(dy),
     D: String(dy),
     HH: pad2(h24),
@@ -140,7 +151,13 @@ const formatDateTimeSt = (date: Date, pattern: string): string => {
     A: ampm,
     a: ampm.toLowerCase(),
   };
-  return pattern.slice(0, 120).replace(/YYYY|YY|MMMM|MMM|MM|M|dddd|ddd|DD|D|HH|H|hh|h|mm|m|ss|s|A|a/g, (tok) => tokens[tok] ?? tok);
+  // Moment.js 兼容：方括号 [...] 内的字面量不参与日期 token 替换（如 [at] / [Date:]）
+  return pattern
+    .slice(0, 120)
+    .replace(/\[([^\]]*)\]|(YYYY|YY|MMMM|MMM|MM|M|dddd|ddd|Do|DD|D|HH|H|hh|h|mm|m|ss|s|A|a)/g, (_m, literal: string | undefined, tok: string | undefined) => {
+      if (literal !== undefined) return literal;
+      return tok ? (tokens[tok] ?? tok) : _m;
+    });
 };
 
 const formatTimeDiffSt = (rawA: string, rawB: string): string => {
@@ -1050,7 +1067,7 @@ export const expandTavernMacros = (
               if (trimmedBase.startsWith('[') || trimmedBase.startsWith('{')) {
                 const indexed = readStructured(vars, safeVarKey(keyPart.slice(0, 80)), arg2, trimmedBase.startsWith('['));
                 if (indexed) return indexed;
-                if (arg3 !== undefined) return arg3;
+                return arg3 !== undefined ? arg3 : '';
               }
               return baseVal;
             }
@@ -1122,7 +1139,10 @@ export const expandTavernMacros = (
         if (op === 'hasglobalvar' || op === 'globalvarexists') {
           const gvars = ensureGlobalVars();
           const key = argsStr.slice(0, 120).trim();
-          return key && Object.prototype.hasOwnProperty.call(gvars, key) ? 'true' : 'false';
+          return key && (
+            Object.prototype.hasOwnProperty.call(gvars, key)
+            || resolveNestedVariablePath(gvars, key, userName) !== ''
+          ) ? 'true' : 'false';
         }
         if (op === 'getglobalvar' || op === 'globalvar') {
           const gvars = ensureGlobalVars();
@@ -1141,7 +1161,7 @@ export const expandTavernMacros = (
                 const srcMap = resolveNestedVariablePath(gvars, keyPart.slice(0, 120), userName) ? gvars : vars;
                 const indexed = srcMap ? readStructured(srcMap, safeVarKey(keyPart.slice(0, 80)), arg2, trimmedBase.startsWith('[')) : '';
                 if (indexed) return indexed;
-                if (arg3 !== undefined) return arg3;
+                return arg3 !== undefined ? arg3 : '';
               }
               return baseVal;
             }
@@ -1410,8 +1430,8 @@ export const expandTavernMacros = (
           chosenRaw = text.slice(branch.bodyStart, branch.bodyEnd);
           break;
         }
-        // 仅对条件表达式做只读变量与 CBS 表达式求值（不执行副作用写入）
-        const evalCondStr = expandRisuConditionals(applyVarOps(branch.condRaw, vars, false)).trim();
+        // 仅对条件表达式做只读变量、内联工具宏（{{roll}}/{{pick}}/{{upper}} 等）与 CBS 表达式求值（不执行副作用写入）
+        const evalCondStr = expandRisuConditionals(expandInlineUtilMacros(applyVarOps(branch.condRaw, vars, false))).trim();
         const truthy = isRisuIf
           ? (evalCondStr && /^[0-9.\s+\-*/%><=!&|()]+$/.test(evalCondStr)
               ? isTruthyCbs(evaluateSafeCbsExpression(evalCondStr))
@@ -1443,29 +1463,46 @@ export const expandTavernMacros = (
   };
 
   // 7.2 随机选项 / 确定性抽选 / 掷骰 / 文本工具宏（支持多层由内而外嵌套，供变量写入与正文共用）
-  const splitChoices = (raw: string): string[] => (
-    (raw.includes('::') ? raw.split('::') : raw.split(','))
-      .map((item) => item.trim())
-      .filter(Boolean)
-  );
+  const splitChoices = (raw: string, useDoubleColon: boolean): string[] => {
+    if (useDoubleColon || raw.includes('::')) {
+      return raw.split('::').map((item) => item.trim()).filter(Boolean);
+    }
+    const items: string[] = [];
+    let cur = '';
+    for (let i = 0; i < raw.length; i += 1) {
+      if (raw[i] === '\\' && raw[i + 1] === ',') {
+        cur += ',';
+        i += 1;
+        continue;
+      }
+      if (raw[i] === ',') {
+        if (cur.trim()) items.push(cur.trim());
+        cur = '';
+        continue;
+      }
+      cur += raw[i];
+    }
+    if (cur.trim()) items.push(cur.trim());
+    return items;
+  };
   let pickOccurrence = 0;
   function expandInlineUtilMacros(input: string): string {
     let out = input;
     for (let utilPass = 0; utilPass < 3; utilPass += 1) {
       const prevUtil = out;
       out = out.replace(
-        /\{\{random(?:::|:)([^{}]+)\}\}/gi,
-        (_, choicesRaw: string) => {
-          const choices = splitChoices(choicesRaw);
+        /\{\{random(::|:)([^{}]+)\}\}/gi,
+        (_, sep: string, choicesRaw: string) => {
+          const choices = splitChoices(choicesRaw, sep === '::');
           if (choices.length === 0) return '';
           const chosen = choices[Math.floor(Math.random() * choices.length)];
           return chosen || '';
         },
       );
       out = out.replace(
-        /\{\{pick(?:::|:)([^{}]+)\}\}/gi,
-        (_, choicesRaw: string) => {
-          const choices = splitChoices(choicesRaw);
+        /\{\{pick(::|:)([^{}]+)\}\}/gi,
+        (_, sep: string, choicesRaw: string) => {
+          const choices = splitChoices(choicesRaw, sep === '::');
           if (choices.length === 0) return '';
           const seedStr = `${context.pickSeed ?? `${charName}::${userName}`}::${pickOccurrence++}::${choicesRaw}`;
           const idx = fnv1aHash32(seedStr) % choices.length;

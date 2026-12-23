@@ -391,6 +391,7 @@ export const writeLargeTavernValueAsync = async (
   if (idbSaved || localSaved) {
     hydratedCache.set(key, serialized);
     blobUpdatedAtCache.set(key, now);
+    parsedSnapshotCache.delete(key);
   }
   return {
     persisted: idbSaved || localSaved,
@@ -423,6 +424,7 @@ export const readLargeTavernValueAsync = async (key: string): Promise<string | n
 export const removeLargeTavernValue = (key: string): void => {
   bumpMutationEpoch(key);
   hydratedCache.delete(key);
+  parsedSnapshotCache.delete(key);
   lastMirroredLocalValue.delete(key);
   blobUpdatedAtCache.delete(key);
   confirmedIdbValues.delete(key);

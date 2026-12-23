@@ -431,14 +431,14 @@ test('Wave 60 #2/#6b/#12/#13a: QR 导出、向量与 DataBank 配置、Dry-Run �
   assert.match(llmSrc, /extractSafeCustomBodyOverrides/);
   assert.match(llmSrc, /anthropicThinkingBlocks\?:/);
 
-  const chatSrc = fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   assert.match(chatSrc, /getAutoQuickRepliesForTrigger\(loadTavernQuickReplySets\(\), activeCard\.id, trigger, sessionKey\)/);
   assert.match(chatSrc, /getQuickRepliesByAutomationIds\(loadTavernQuickReplySets\(\), activeCard\.id, automationIds, sessionKey\)/);
   assert.match(chatSrc, /const computedThinkingDurationMs = processedThinking/);
   assert.match(chatSrc, /getSwipesList:\s*\(\)\s*=>/);
   assert.doesNotMatch(chatSrc, /transformedMessages\[idx\] = \{ \.\.\.tm, content: `\$\{wrapped\}\$\{rSep\}\$\{tm\.content\}` \}/, '禁止旧版手拼造成双份 <think> 回注');
 
-  const cardsSrc = fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8');
+  const cardsSrc = (fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
   assert.match(cardsSrc, /preferredProfileId:\s*editingCard\.preferredProfileId/);
   assert.match(cardsSrc, /sceneWallpaperLocked:\s*editingCard\.sceneWallpaperLocked/);
   assert.match(cardsSrc, /updateEditingCard\('nickname'/);

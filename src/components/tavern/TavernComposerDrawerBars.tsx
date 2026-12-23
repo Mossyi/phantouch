@@ -6,7 +6,12 @@ import {
 } from '../../core/tavern/tavernGuidedGen';
 import type { TavernInputHistoryEntry } from '../../core/tavern/tavernInputDrafts';
 import type { TavernPlayerPreset } from '../../core/tavern/tavernTypes';
-import type { ResolvedTavernQuickReply } from '../../core/tavern/tavernQuickReplies';
+import {
+  composeChainedQuickReplyMessage,
+  resolveQuickReplyContextSubItems,
+  type ResolvedTavernQuickReply,
+  type TavernQuickReplySet,
+} from '../../core/tavern/tavernQuickReplies';
 import type { TavernChapterTocItem } from '../../core/tavern/tavernChapters';
 
 export interface TavernComposerDrawerBarsProps {
@@ -48,6 +53,8 @@ export interface TavernComposerDrawerBarsProps {
   /** ST 原生输入框上方 Quick Reply 快捷按钮条 */
   showQrBar?: boolean;
   quickReplies?: ResolvedTavernQuickReply[];
+  allQuickReplySets?: readonly TavernQuickReplySet[];
+  isLoading?: boolean;
   onTriggerQuickReply?: (item: ResolvedTavernQuickReply) => void;
   onCloseQrBar?: () => void;
 
@@ -101,6 +108,8 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
   onClosePersonaSwitcherBar,
   showQrBar = false,
   quickReplies = [],
+  allQuickReplySets = [],
+  isLoading = false,
   onTriggerQuickReply,
   onCloseQrBar,
   showChapterTocBar = false,
@@ -113,8 +122,12 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
   const [newChapterDraft, setNewChapterDraft] = React.useState('');
   const [openQrSubId, setOpenQrSubId] = React.useState<string | null>(null);
   const openQrParent = React.useMemo(
-    () => (openQrSubId ? quickReplies.find((q) => q.id === openQrSubId && Array.isArray(q.children) && q.children.length > 0) || null : null),
+    () => (openQrSubId ? quickReplies.find((q) => q.id === openQrSubId) || null : null),
     [openQrSubId, quickReplies],
+  );
+  const openQrSubItems = React.useMemo(
+    () => (openQrParent ? resolveQuickReplyContextSubItems(openQrParent, allQuickReplySets) : []),
+    [openQrParent, allQuickReplySets],
   );
   return (
   <>
@@ -370,10 +383,10 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
           <p className="text-[10px] text-slate-400">当前暂无已启用的快捷回复按钮，可在「扩展工坊 → 快捷回复」添加常用动作或 STscript。</p>
         ) : (
           <div className="space-y-1.5">
-            {openQrParent && openQrParent.children && openQrParent.children.length > 0 && (
+            {openQrParent && openQrSubItems.length > 0 && (
               <div className="rounded-xl border border-violet-200 bg-violet-50/80 p-2">
                 <div className="mb-1 flex items-center justify-between gap-2 text-[10px]">
-                  <span className="font-black text-violet-800">📂 {openQrParent.label} · 子菜单（{openQrParent.children.length}）</span>
+                  <span className="font-black text-violet-800">📂 {openQrParent.label} · 子菜单（{openQrSubItems.length}）</span>
                   <button
                     type="button"
                     onClick={() => setOpenQrSubId(null)}
@@ -386,35 +399,43 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
                   {openQrParent.message.trim() && (
                     <button
                       type="button"
+                      disabled={isLoading}
                       onClick={() => {
                         setOpenQrSubId(null);
                         onTriggerQuickReply?.(openQrParent);
                       }}
-                      className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[10px] font-bold text-pink-700 hover:bg-pink-50"
+                      className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[10px] font-bold text-pink-700 hover:bg-pink-50 disabled:opacity-40"
                     >
                       ▶ 执行主项
                     </button>
                   )}
-                  {openQrParent.children.map((sub) => (
+                  {openQrSubItems.map((sub) => (
                     <button
                       key={sub.id}
                       type="button"
-                      title={sub.title || sub.message}
+                      disabled={isLoading}
+                      title={
+                        sub.fromContextSet
+                          ? `[${sub.fromContextSet}${sub.isChained ? ' · 链式' : ''}] ${sub.title || sub.message}`
+                          : (sub.title || sub.message)
+                      }
                       onClick={() => {
                         setOpenQrSubId(null);
+                        const mergedMessage = composeChainedQuickReplyMessage(openQrParent.message, sub.message, sub.isChained);
                         onTriggerQuickReply?.({
                           ...openQrParent,
                           id: sub.id,
                           label: sub.label,
-                          message: sub.message,
+                          message: mergedMessage,
                           title: sub.title,
                           preventAutoExecute: sub.preventAutoExecute ?? openQrParent.preventAutoExecute,
                           children: undefined,
+                          contextSets: undefined,
                         });
                       }}
-                      className="rounded-lg border border-violet-200 bg-white px-2 py-0.5 text-[10px] font-bold text-violet-800 hover:bg-violet-100"
+                      className="rounded-lg border border-violet-200 bg-white px-2 py-0.5 text-[10px] font-bold text-violet-800 hover:bg-violet-100 disabled:opacity-40"
                     >
-                      {sub.label}
+                      {sub.isChained ? '⛓ ' : ''}{sub.label}
                     </button>
                   ))}
                 </div>
@@ -423,13 +444,15 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
             <div data-allow-scroll="true" className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
               {quickReplies.map((qr, idx) => {
                 const isHw = /\/(?:ems|wave|toy|enema|shock)/i.test(qr.message || '');
-                const hasChildren = Array.isArray(qr.children) && qr.children.length > 0;
+                const resolvedSubs = resolveQuickReplyContextSubItems(qr, allQuickReplySets);
+                const hasChildren = resolvedSubs.length > 0;
                 const isMenuOpen = hasChildren && openQrSubId === qr.id;
                 return (
                   <button
                     key={`${qr.id}_${idx}`}
                     type="button"
-                    title={qr.title || qr.message || `展开子菜单 (${qr.children?.length || 0})`}
+                    disabled={isLoading}
+                    title={qr.title || qr.message || `展开子菜单 (${resolvedSubs.length})`}
                     onClick={() => {
                       if (hasChildren) {
                         setOpenQrSubId((prev) => (prev === qr.id ? null : qr.id));
@@ -437,7 +460,7 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
                         onTriggerQuickReply?.(qr);
                       }
                     }}
-                    className={`min-h-[28px] shrink-0 touch-manipulation rounded-xl border px-2.5 py-1 text-[10.5px] font-bold transition active:scale-95 ${
+                    className={`min-h-[28px] shrink-0 touch-manipulation rounded-xl border px-2.5 py-1 text-[10.5px] font-bold transition active:scale-95 disabled:opacity-40 ${
                       isMenuOpen
                         ? 'border-violet-400 bg-violet-100 text-violet-900'
                         : isHw
@@ -445,7 +468,7 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
                           : 'border-pink-200 bg-pink-50/70 text-pink-700 hover:bg-pink-100'
                     }`}
                   >
-                    {isHw ? '⚡ ' : ''}{qr.label}{hasChildren ? ` ▾${qr.children!.length}` : ''}
+                    {isHw ? '⚡ ' : ''}{qr.label}{hasChildren ? ` ▾${resolvedSubs.length}` : ''}
                   </button>
                 );
               })}

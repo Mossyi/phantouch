@@ -441,7 +441,7 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(raw.verbosity === 'auto' || raw.verbosity === 'low' || raw.verbosity === 'medium' || raw.verbosity === 'high' ? { verbosity: raw.verbosity } : {}),
     ...(raw.requestImageResolution === 'auto' || raw.requestImageResolution === 'low' || raw.requestImageResolution === 'high' ? { requestImageResolution: raw.requestImageResolution } : {}),
-    ...(thinkingBudget ? { thinkingBudget } : {}),
+    ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
     ...(raw.cachingAtDepth !== undefined && raw.cachingAtDepth !== null && Number.isFinite(Number(raw.cachingAtDepth))
@@ -463,6 +463,15 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
               .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
               .map((s) => s.trim().slice(0, 60)),
           )].slice(0, 10),
+        }
+      : {}),
+    ...(Array.isArray(raw.openRouterIgnoreProviders)
+      ? {
+          openRouterIgnoreProviders: [...new Set(
+            raw.openRouterIgnoreProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 12),
         }
       : {}),
     ...(Array.isArray(raw.openRouterQuantizations)
@@ -644,8 +653,12 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
         const keywords = Array.isArray(entry.keywords)
           ? entry.keywords.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 120)).filter(Boolean).slice(0, 40)
           : [];
-        const hasActivateDecorator = Array.isArray(entry.decorators) && entry.decorators.includes('@@activate');
-        if ((!constant && !hasActivateDecorator && keywords.length === 0) || !entry.content.trim()) return null;
+        const hasSpecialActivation = (
+          entry.vectorized === true
+          || (Array.isArray(entry.decorators) && entry.decorators.some((d) => /^@@(?:activate|fallback|additional_keys)\b/i.test(String(d || '').trim())))
+          || /(?:^|\n)\s*@@(?:activate|fallback|additional_keys)\b/i.test(entry.content)
+        );
+        if ((!constant && !hasSpecialActivation && keywords.length === 0) || !entry.content.trim()) return null;
         const secondaryKeywords = Array.isArray(entry.secondaryKeywords)
           ? entry.secondaryKeywords.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 120)).filter(Boolean).slice(0, 40)
           : [];
@@ -662,7 +675,7 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
         const delayUntilRecursion = entry.delayUntilRecursion === true
           ? true
           : (Number.isFinite(Number(entry.delayUntilRecursion)) && Number(entry.delayUntilRecursion) >= 1
-            ? Math.min(3, Math.round(Number(entry.delayUntilRecursion)))
+            ? Math.min(10, Math.round(Number(entry.delayUntilRecursion)))
             : undefined);
         const scanDepth = Number.isFinite(Number(entry.scanDepth)) && Number(entry.scanDepth) >= 1
           ? Math.min(40, Math.round(Number(entry.scanDepth)))
@@ -732,7 +745,8 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
           ...(entry.useProbability === false ? { useProbability: false } : {}),
           ...(Number.isFinite(Number(entry.sticky)) && Number(entry.sticky) > 0 ? { sticky: Math.min(50, Math.round(Number(entry.sticky))) } : {}),
           ...(Number.isFinite(Number(entry.cooldown)) && Number(entry.cooldown) > 0 ? { cooldown: Math.min(50, Math.round(Number(entry.cooldown))) } : {}),
-          ...(Number.isFinite(Number(entry.delay)) && Number(entry.delay) > 0 ? { delay: Math.min(50, Math.round(Number(entry.delay))) } : {}),
+          ...(Number.isFinite(Number(entry.delay)) && Number(entry.delay) > 0 ? { delay: Math.min(200, Math.round(Number(entry.delay))) } : {}),
+          ...(entry.vectorized === true ? { vectorized: true } : {}),
           ...(entry.excludeRecursion === true ? { excludeRecursion: true } : {}),
           ...(entry.preventRecursion === true ? { preventRecursion: true } : {}),
           ...(delayUntilRecursion !== undefined ? { delayUntilRecursion } : {}),

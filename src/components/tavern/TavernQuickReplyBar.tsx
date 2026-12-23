@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import {
+  composeChainedQuickReplyMessage,
   resolveQuickReplyContextSubItems,
   type ResolvedTavernQuickReply,
   type TavernQuickReplySet,
@@ -74,9 +75,7 @@ export const TavernQuickReplyBar: React.FC<TavernQuickReplyBarProps> = ({
               disabled={isLoading}
               onClick={() => {
                 setOpenQrMenuId(null);
-                const mergedMessage = sub.isChained && openParent.message.trim()
-                  ? `${openParent.message.trim()} | ${sub.message}`
-                  : sub.message;
+                const mergedMessage = composeChainedQuickReplyMessage(openParent.message, sub.message, sub.isChained);
                 onQuickReplyClick({
                   id: sub.id,
                   label: sub.label,

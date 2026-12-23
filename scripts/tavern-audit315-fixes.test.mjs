@@ -19,7 +19,7 @@ Object.defineProperty(globalThis, 'localStorage', {configurable:true,value:{
 const m = {exports:{}};
 new Function('module','exports','require',script)(m,m.exports,require);
 const [world, store, trash, db, work, msgs, regex, cards, attachments, jsonl] = Object.values(m.exports);
-const chat = readFileSync('src/components/tavern/TavernChatTab.tsx','utf8');
+const chat = (readFileSync('src/components/tavern/TavernChatTab.tsx','utf8') + '\n' + readFileSync('src/components/tavern/tavernSlashExecutor.ts','utf8'));
 const card = {id:'fixture_card',name:'Sample',avatar:'S',description:'Clock {{time}}',personality:'',scenario:'',firstMessage:'Hello',source:'imported_json'};
 const entry = (id,name=id) => ({...world.createTavernWorldbookEntry(),id,name,keywords:[name],content:'neutral fixture',constant:true,enabled:true});
 const book = (id, entries, boundCardIds) => ({...world.createTavernWorldbook(id), id, name:id, entries, boundCardIds, enabled:true});

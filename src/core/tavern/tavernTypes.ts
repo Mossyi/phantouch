@@ -367,6 +367,8 @@ export interface TavernModelConfig {
   openRouterMiddleOut?: 'auto' | 'on' | 'off';
   /** ST 1.19 OpenRouter 首选推理供应商顺序（如 ['Anthropic', 'Google']） */
   openRouterProviders?: string[];
+  /** ST 1.19 OpenRouter 屏蔽推理供应商黑名单（provider.ignore） */
+  openRouterIgnoreProviders?: string[];
   /** ST 1.19 OpenRouter 量化精度筛选（如 ['fp8', 'bf16', 'fp16']） */
   openRouterQuantizations?: string[];
   /** ST 1.19 OpenRouter 供应商不可用时是否允许自动回退（默认 true） */

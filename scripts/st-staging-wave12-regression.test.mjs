@@ -122,11 +122,11 @@ test('Wave 12 #3, #4 & #5: /single focus mode, /timeline, /tracker commands & UI
   assert.match(modalsSrc, /export const TavernSceneTrackerModal/);
   assert.match(modalsSrc, /export const TavernTimelineModal/);
 
-  const apiSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8');
+  const apiSrc = (fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   assert.match(apiSrc, /收藏当前模型 ID/);
   assert.match(apiSrc, /纯享单页聚焦模式/);
 
-  const chatSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.resolve('src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   assert.match(chatSrc, /状态追踪/);
   assert.match(chatSrc, /剧情时间轴/);
 });

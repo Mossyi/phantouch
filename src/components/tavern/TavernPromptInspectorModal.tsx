@@ -346,7 +346,9 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                   <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-800">
                     API 实耗输入 {snapshot.actualUsage.promptTokens}
                     {snapshot.actualUsage.completionTokens !== undefined ? ` / 输出 ${snapshot.actualUsage.completionTokens}` : ''}
-                    {snapshot.actualUsage.cachedTokens ? ` (缓存命中 ${snapshot.actualUsage.cachedTokens})` : ''}
+                    {snapshot.actualUsage.reasoningTokens ? ` · 🧠推理 ${snapshot.actualUsage.reasoningTokens}` : ''}
+                    {snapshot.actualUsage.cachedTokens ? ` · ⚡缓存命中 ${snapshot.actualUsage.cachedTokens}` : ''}
+                    {snapshot.actualUsage.cacheCreationTokens ? ` · 📝写缓存 ${snapshot.actualUsage.cacheCreationTokens}` : ''}
                     {snapshot.actualUsage.tokensPerSec ? ` · ${snapshot.actualUsage.tokensPerSec} tok/s` : ''}
                   </span>
                 )}

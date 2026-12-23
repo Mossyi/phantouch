@@ -631,9 +631,28 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
             });
           }
         }
+      } else if (part?.type === 'document' && part?.source) {
+        blocks.push(part);
+      } else if (part?.type === 'file' && typeof part?.file?.file_data === 'string') {
+        const m = part.file.file_data.match(/^data:(application\/pdf);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (m) {
+          blocks.push({
+            type: 'document',
+            source: { type: 'base64', media_type: 'application/pdf', data: m[2].replace(/\s+/g, '') },
+          });
+        }
       }
     }
     return blocks;
+  };
+  const findLastCacheableAnthropicBlock = (list: any[]): any | null => {
+    for (let k = list.length - 1; k >= 0; k -= 1) {
+      const blk = list[k];
+      if (!blk || typeof blk !== 'object') continue;
+      if (blk.type === 'thinking' || blk.type === 'redacted_thinking') continue;
+      return blk;
+    }
+    return null;
   };
 
   for (const msg of params.messages) {
@@ -704,8 +723,8 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     }
     if (blocks.length === 0) continue;
     if (useCache && msg.cacheControl === true && cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
-      const lastBlk = blocks[blocks.length - 1];
-      if (lastBlk && typeof lastBlk === 'object' && !lastBlk.cache_control) {
+      const lastBlk = findLastCacheableAnthropicBlock(blocks);
+      if (lastBlk && !lastBlk.cache_control) {
         lastBlk.cache_control = { ...cacheControlObj };
         cacheBreakpointsUsed += 1;
       }
@@ -772,8 +791,8 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
       passedPrefill = true;
       if (turn.role !== prevRole) {
         if ((depth === 0 || depth === targetCacheDepth) && cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
-          const lastBlock = turn.content[turn.content.length - 1];
-          if (lastBlock && typeof lastBlock === 'object' && !lastBlock.cache_control) {
+          const lastBlock = findLastCacheableAnthropicBlock(turn.content);
+          if (lastBlock && !lastBlock.cache_control) {
             lastBlock.cache_control = { ...cacheControlObj };
             cacheBreakpointsUsed += 1;
           }
@@ -937,6 +956,7 @@ export const applyOpenRouterClaudeCaching = (
       for (let j = msg.content.length - 1; j >= 0; j -= 1) {
         const part = msg.content[j];
         if (part && typeof part === 'object' && part.type === 'text') {
+          if (part.cache_control) return false;
           part.cache_control = { ...cacheControl };
           return true;
         }
@@ -1019,6 +1039,13 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
           ? part._mimeType
           : (part.input_audio.format === 'wav' ? 'audio/wav' : 'audio/mpeg');
         parts.push({ inlineData: { mimeType, data: String(part.input_audio.data) } });
+      } else if (part?.type === 'file' && typeof part?.file?.file_data === 'string') {
+        const m = part.file.file_data.match(/^data:(application\/pdf);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (m) {
+          parts.push({ inlineData: { mimeType: 'application/pdf', data: m[2].replace(/\s+/g, '') } });
+        }
+      } else if (part?.type === 'document' && part?.source?.type === 'base64' && part?.source?.media_type === 'application/pdf' && part?.source?.data) {
+        parts.push({ inlineData: { mimeType: 'application/pdf', data: String(part.source.data) } });
       }
     }
     return parts;

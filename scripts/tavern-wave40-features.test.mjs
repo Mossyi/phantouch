@@ -361,6 +361,6 @@ test('Wave 40-8: Source invariants, lazy chunk boundaries & UI wiring checks', (
   assert.ok(chatTab.includes('autoQrRunningRef'));
   assert.ok(chatTab.includes('shouldSkipTranslationForTargetLang'));
   assert.ok(chatTab.includes('handleUndoMessageEdit'));
-  assert.ok(composerBars.includes('openQrParent.children'), 'Composer QR bar should render contextList child sub-menus');
+  assert.ok(composerBars.includes('openQrSubItems'), 'Composer QR bar should render contextList child sub-menus');
   assert.ok(wbMgr.includes('applyWorldbookBulkReplace'), 'Worldbook manager should wire cross-book bulk replace & undo');
 });

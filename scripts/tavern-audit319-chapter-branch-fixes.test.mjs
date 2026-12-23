@@ -22,7 +22,7 @@ globalThis.localStorage={
   setItem:(key,value)=>{if(storageFailure==='write') throw new Error('quota');map.set(key,String(value));},
 };
 const reset=()=>{storageFailure='';map.clear();};
-const source=fs.readFileSync('src/components/tavern/TavernChatTab.tsx','utf8');
+const source=(fs.readFileSync('src/components/tavern/TavernChatTab.tsx','utf8') + '\n' + fs.readFileSync('src/components/tavern/tavernSlashExecutor.ts','utf8'));
 const ast=ts.createSourceFile('TavernChatTab.tsx',source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.TSX);
 function expression(name,kind='var'){
  let found;

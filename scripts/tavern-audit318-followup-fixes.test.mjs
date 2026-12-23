@@ -7,7 +7,7 @@ const mods={data:'tavernData',branches:'tavernBranchMemory',gen:'tavernGeneratio
 const {outputFiles:[out]}=buildSync({stdin:{contents:Object.entries(mods).map(([key,file])=>'export * as '+key+' from "./src/core/tavern/'+file+'.ts";').join('\n'),resolveDir:process.cwd(),loader:'ts'},platform:'node',bundle:true,format:'cjs',write:false,logLevel:'error'});
 const m={exports:{}};new Function('require','module','exports',out.text)(req,m,m.exports);
 const {data,branches,gen,texts,merge,jail,tr}=m.exports;
-const chat=fs.readFileSync('src/components/tavern/TavernChatTab.tsx','utf8'),api=fs.readFileSync('src/components/tavern/TavernApiTab.tsx','utf8');
+const chat=(fs.readFileSync('src/components/tavern/TavernChatTab.tsx','utf8') + '\n' + fs.readFileSync('src/components/tavern/tavernSlashExecutor.ts','utf8')), api=(fs.readFileSync('src/components/tavern/TavernApiTab.tsx','utf8') + '\n' + fs.readFileSync('src/components/tavern/TavernApiGenerationSection.tsx','utf8'));
 const transpile=code=>ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
 function execute(code,scope){return new Function(...Object.keys(scope),transpile(code))(...Object.values(scope));}
 function handler(src,name,scope,jsx=false){

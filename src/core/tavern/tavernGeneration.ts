@@ -103,6 +103,8 @@ export interface TavernGenerationConfig {
   markdownEscapeStrings?: string;
   /** ST 1.19 `custom_css`：酒馆聊天界面专属自定义 CSS（安全净化，禁止外部资源与脚本） */
   customCss?: string;
+  /** ST 1.20.0 Custom CSS 独立总开关（默认开启 true，设为 false 临时停用但不丢失已写 CSS） */
+  enableCustomCss?: boolean;
   /** ST 无代码聊天排版：正文字号（px，12..20，默认不覆盖） */
   chatFontSize?: number;
   /** ST 无代码聊天排版：正文行高（1.4..2.2，默认不覆盖） */
@@ -486,6 +488,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(typeof raw.customCss === 'string' && raw.customCss.trim()
       ? { customCss: raw.customCss.slice(0, 8_000) }
       : {}),
+    ...(raw.enableCustomCss === false ? { enableCustomCss: false } : {}),
     ...(raw.chatFontSize !== undefined && Number(raw.chatFontSize) >= 12
       ? { chatFontSize: finiteNumber(raw.chatFontSize, 14, 12, 20, 0) }
       : {}),
@@ -760,7 +763,11 @@ export const resolveEffectiveAdvancedSamplers = (
   ...(channel?.adaptiveDecay !== undefined ? { adaptiveDecay: channel.adaptiveDecay } : gen.adaptiveDecay !== undefined ? { adaptiveDecay: gen.adaptiveDecay } : {}),
   ...(channel?.openRouterProviders?.length ? { openRouterProviders: channel.openRouterProviders } : gen.openRouterProviders?.length ? { openRouterProviders: gen.openRouterProviders } : {}),
   ...(channel?.openRouterIgnoreProviders?.length ? { openRouterIgnoreProviders: channel.openRouterIgnoreProviders } : gen.openRouterIgnoreProviders?.length ? { openRouterIgnoreProviders: gen.openRouterIgnoreProviders } : {}),
-  ...(channel?.openRouterAllowFallbacks === false || gen.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
+  ...(channel?.openRouterAllowFallbacks !== undefined
+    ? { openRouterAllowFallbacks: channel.openRouterAllowFallbacks }
+    : gen.openRouterAllowFallbacks === false
+      ? { openRouterAllowFallbacks: false }
+      : {}),
 });
 
 // Display cleanup must not rewrite code, including partially streamed fenced blocks.

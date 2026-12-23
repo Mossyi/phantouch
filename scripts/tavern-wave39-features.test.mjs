@@ -182,9 +182,9 @@ test('Wave 39-5: Generation config normalizes continueOnSend, smoothStreamingNoT
 });
 
 test('Wave 39-6: Source invariants, 3 lazy modal extractions & OTA uploader smart diff checks', () => {
-  const chatSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   const promptSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernPromptInspectorModal.tsx'), 'utf8');
-  const apiSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8');
+  const apiSrc = (readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   const uploadSrc = readFileSync(path.resolve(ROOT, 'scripts/upload-release.mjs'), 'utf8');
 
   assert.equal(chatSrc.includes('\u597d\u611f'), false, 'TavernChatTab must not contain forbidden substring');

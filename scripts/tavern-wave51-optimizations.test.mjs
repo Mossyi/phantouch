@@ -303,7 +303,7 @@ test('Item #2: Multi-member group worldbooks & Data Bank matching + single-scan 
   assert.equal(dbHits.length, 1);
   assert.equal(dbHits[0].docId, 'doc_bob');
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.match(chatSrc, /precomputedWb\?: ReturnType<typeof TavernCardParser\.resolveCombinedWorldbookInjection>/);
   assert.match(chatSrc, /combinedWb: eco\.combinedWb/);
   assert.match(chatSrc, /richMacroCtx: eco\.richMacroCtx/);
@@ -342,7 +342,7 @@ test('Item #1: Typography CSS propagates across all display modes & live reading
 });
 
 test('Items #3, #6-chat, #7: In-chat worldbooks, sandbox UX, composer fixes, scoped sandboxContext & floor-jump pill', () => {
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   const sandboxSrc = readSrc('src/components/tavern/TavernSandboxFrame.tsx');
 
   assert.match(chatSrc, /saveChatWorldbookIds\(activeCard\.id,\s*ids\)/);
@@ -364,7 +364,7 @@ test('Items #6-panels & #9: Cards, Worldbooks, Jailbreak, ApiTab & TavernView er
   const viewSrc = readSrc('src/views/TavernView.tsx');
   assert.match(viewSrc, /max-w-md md:max-w-2xl lg:max-w-4xl/);
 
-  const cardsSrc = readSrc('src/components/tavern/TavernCardsTab.tsx');
+  const cardsSrc = (readSrc('src/components/tavern/TavernCardsTab.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioModal.tsx'));
   assert.match(cardsSrc, /const boundBooksByCardId = useMemo\(/);
   assert.match(cardsSrc, /const memoizedCardFolders = useMemo\(/);
   assert.match(cardsSrc, /data-testid="tavern-unified-recent-strip"/);
@@ -386,7 +386,7 @@ test('Items #6-panels & #9: Cards, Worldbooks, Jailbreak, ApiTab & TavernView er
   assert.doesNotMatch(jbSrc, /const \[showPresetDiff/);
   assert.match(jbSrc, /computeJailbreakPresetDiff\(resolvedBase,\s*activePreset\)/);
 
-  const apiSrc = readSrc('src/components/tavern/TavernApiTab.tsx');
+  const apiSrc = (readSrc('src/components/tavern/TavernApiTab.tsx') + '\n' + readSrc('src/components/tavern/TavernApiGenerationSection.tsx'));
   assert.match(apiSrc, /data-testid="tavern-api-sticky-dirty-bar"/);
   assert.match(apiSrc, /const isModelDirty = useMemo\(/);
   assert.match(apiSrc, /const isGenDirty = useMemo\(/);

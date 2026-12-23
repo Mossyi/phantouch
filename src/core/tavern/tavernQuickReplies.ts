@@ -498,6 +498,32 @@ export interface ResolvedTavernQuickReplySubItem extends TavernQuickReplySubItem
   isChained?: boolean;
 }
 
+const looksLikeQrSlashScript = (text: string): boolean => /^\s*\/[a-z][a-z0-9_-]*(?:\s|$|\|)/i.test(text);
+
+/**
+ * Wave 63: 安全拼接 `isChained` 链式 Quick Reply：
+ * - 父子均为 STscript 斜杠命令 → `parent | sub`
+ * - 父为斜杠命令、子为普通文本 → `parent | /send sub`
+ * - 父为普通文本、子为斜杠命令 → `/send parent | sub`
+ * - 父子均为普通文本 → `parent\nsub`（避免输出字面 ` | ` 破坏剧情）
+ */
+export const composeChainedQuickReplyMessage = (
+  parentMessage: string,
+  subMessage: string,
+  isChained?: boolean,
+): string => {
+  const sub = String(subMessage || '').trim();
+  const parent = String(parentMessage || '').trim();
+  if (!isChained || !parent) return sub;
+  if (!sub) return parent;
+  const parentIsSlash = looksLikeQrSlashScript(parent);
+  const subIsSlash = looksLikeQrSlashScript(sub);
+  if (parentIsSlash && subIsSlash) return `${parent} | ${sub}`;
+  if (parentIsSlash && !subIsSlash) return `${parent} | /send ${sub}`;
+  if (!parentIsSlash && subIsSlash) return `/send ${parent} | ${sub}`;
+  return `${parent}\n${sub}`;
+};
+
 /**
  * Wave 62: 解析单个 Quick Reply 按钮的全部二级子菜单项（合并内联 `children` 与 ST 原生 `contextSets: [{ set, isChained }]` 引用集），
  * 内置防循环引用保护，确保导入的 ST 级联快捷回复在聊天栏完整弹出与链式执行。

@@ -83,7 +83,7 @@ test('Wave 53 #1: Rollup chunk inversion fixed and immersiveTemplateGeneration l
   assert.match(viteSrc, /return 'app-store';/);
   assert.doesNotMatch(viteSrc, /immersiveTemplateGeneration\.ts[\s\S]{0,120}'tavern-jailbreak'/);
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.doesNotMatch(chatSrc, /^import\s+.*immersiveTemplateGeneration/m);
   assert.match(chatSrc, /await import\('\.\.\/\.\.\/core\/tavern\/immersiveTemplateGeneration'\)/);
 });
@@ -103,7 +103,7 @@ test('Wave 53 #2 & #3: Fullscreen sandbox bridge wired, viewport/memo storms eli
   assert.match(msgItemSrc, /sandboxUserName/);
   assert.match(msgItemSrc, /sandboxVariables/);
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.doesNotMatch(chatSrc, /^import\s+.*from\s+['"]\.\.\/\.\.\/core\/tavern\/tavernJsonl['"]/m);
   assert.match(chatSrc, /await import\('\.\.\/\.\.\/core\/tavern\/tavernJsonl'\)/);
   assert.match(chatSrc, /const customTavernCss = useMemo\(/);
@@ -218,7 +218,7 @@ test('Wave 53 #5: StreamingSpeechSentenceBuffer avoids cursor drift when <think>
   const audioSrc = readSrc('src/core/tavern/sceneAudio.ts');
   assert.match(audioSrc, /bufferCache/);
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.match(chatSrc, /prefetchCustomTts/);
 });
 
@@ -316,7 +316,7 @@ test('Wave 53 #6 & #7: PNG export strips data-URI avatar bloat, single-pass JSON
   assert.match(vlistSrc, /useLayoutEffect/);
   assert.match(vlistSrc, /Math\.min\(count - 1, lo\)/);
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.match(chatSrc, /estimateTavernJailbreakReserveTokens\(jailbreakConfig/);
 });
 
@@ -358,7 +358,7 @@ test('Wave 53 #10: API Key Pool inspection/masking/reset + Vector ping/confirms 
   assert.equal(statuses[1].coolingDown, false);
   keyPoolMod.resetApiKeyPoolState();
 
-  const apiSrc = readSrc('src/components/tavern/TavernApiTab.tsx');
+  const apiSrc = (readSrc('src/components/tavern/TavernApiTab.tsx') + '\n' + readSrc('src/components/tavern/TavernApiGenerationSection.tsx'));
   assert.match(apiSrc, /data-testid="api-key-mask-toggle"/);
   assert.match(apiSrc, /data-testid="api-key-pool-status"/);
   assert.match(apiSrc, /data-testid="api-key-pool-reset-btn"/);
@@ -376,7 +376,7 @@ test('Wave 53 #10: API Key Pool inspection/masking/reset + Vector ping/confirms 
 });
 
 test('Wave 53 #11 & #12: Cards Studio, Quick Menu search/pins, Action Menus, Archive Escape cancel, Phone Call captions/retry, Hardware Lorebook & safe-area modals', () => {
-  const cardsSrc = readSrc('src/components/tavern/TavernCardsTab.tsx');
+  const cardsSrc = (readSrc('src/components/tavern/TavernCardsTab.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioModal.tsx'));
   assert.match(cardsSrc, /const studioTokenBreakdown = useMemo\(/);
   assert.match(cardsSrc, /sticky top-0 z-10/);
   assert.match(cardsSrc, /data-testid="studio-wb-search-input"/);

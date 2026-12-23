@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Sparkles } from 'lucide-react';
+import { DelimitedListInput } from './DelimitedListInput';
 import { exportTextFile } from '../../core/ui/exportFile';
 import { getTavernTtsVoiceOptions } from '../../core/tavern/tavernVoice';
 import {
@@ -488,13 +489,25 @@ export const TavernApiAppearanceSection: React.FC<TavernApiAppearanceSectionProp
         </div>
 
         <div className="space-y-1 pt-1 border-t border-emerald-200/60">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] font-semibold text-slate-600">酒馆自定义 CSS（custom_css，安全净化，仅作用于酒馆界面）</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={generationConfig.enableCustomCss !== false}
+                onChange={(event) => setGenerationConfig((prev) => ({
+                  ...prev,
+                  enableCustomCss: event.target.checked ? undefined : false,
+                }))}
+                className="h-3.5 w-3.5 rounded accent-emerald-600"
+              />
+              <span>启用自定义 CSS（ST 1.20 独立开关 · 停用不丢代码）</span>
+            </label>
             <div className="flex gap-1.5">
               <button
                 type="button"
                 onClick={() => setGenerationConfig((prev) => ({
                   ...prev,
+                  enableCustomCss: undefined,
                   customCss: '.tavern-chat-root .liquid-bubble-ai {\n  line-height: 1.85;\n  letter-spacing: 0.02em;\n}',
                 }))}
                 className="rounded-md border border-emerald-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-50"
@@ -521,7 +534,9 @@ export const TavernApiAppearanceSection: React.FC<TavernApiAppearanceSectionProp
               customCss: event.target.value || undefined,
             }))}
             placeholder=".tavern-chat-root .liquid-bubble-ai { line-height: 1.85; }"
-            className="w-full rounded-lg border border-emerald-200 bg-white p-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-emerald-400"
+            className={`w-full rounded-lg border border-emerald-200 bg-white p-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-emerald-400 ${
+              generationConfig.enableCustomCss === false ? 'opacity-55' : ''
+            }`}
           />
         </div>
       </div>
@@ -675,21 +690,17 @@ export const TavernApiAppearanceSection: React.FC<TavernApiAppearanceSectionProp
                 </button>
               </div>
             </div>
-            <input
-              type="text"
-              value={(generationConfig.ttsSkipTags || []).join(', ')}
-              onChange={(event) => {
-                const tags = [...new Set(
-                  event.target.value
-                    .split(/[,，\s]+/)
-                    .map((t) => t.trim().toLowerCase().replace(/^<|>$/g, '').replace(/[^a-z0-9_-]/g, ''))
-                    .filter(Boolean),
-                )].slice(0, 20);
-                setGenerationConfig((prev) => ({
-                  ...prev,
-                  ttsSkipTags: tags.length > 0 ? tags : undefined,
-                }));
-              }}
+            <DelimitedListInput
+              values={generationConfig.ttsSkipTags}
+              splitRegex={/[,，\s]+/}
+              maxItems={20}
+              maxItemLength={40}
+              dedupe
+              transformItem={(t) => t.toLowerCase().replace(/^<|>$/g, '').replace(/[^a-z0-9_-]/g, '')}
+              onChangeValues={(tags) => setGenerationConfig((prev) => ({
+                ...prev,
+                ttsSkipTags: tags.length > 0 ? tags : undefined,
+              }))}
               placeholder="如：status, ooc, small, details（跳过标签及内部全部文字，防止读出状态栏）"
               className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[9.5px] text-slate-700 outline-none focus:border-indigo-400"
             />

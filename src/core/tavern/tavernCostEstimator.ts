@@ -20,22 +20,24 @@ export interface ModelPricingSpec {
 export const DEFAULT_USD_TO_CNY = 7.25;
 
 export const MODEL_PRICING_TABLE: readonly ModelPricingSpec[] = [
-  { id: 'claude_opus_5', label: 'Claude Opus 4.6/4.7/5', match: /claude.*opus.*(?:4\.[67]|4-[67]|5)/i, inputPerMillionUsd: 15, outputPerMillionUsd: 75, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
+  { id: 'claude_opus_5', label: 'Claude Opus 4.6–5.5', match: /claude.*opus.*(?:4\.[678]|4-[678]|5)/i, inputPerMillionUsd: 15, outputPerMillionUsd: 75, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
   { id: 'claude_opus', label: 'Claude Opus', match: /claude.*opus/i, inputPerMillionUsd: 15, outputPerMillionUsd: 75, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
-  { id: 'claude_sonnet', label: 'Claude Sonnet', match: /claude.*(?:sonnet|fable)/i, inputPerMillionUsd: 3, outputPerMillionUsd: 15, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
+  { id: 'claude_sonnet', label: 'Claude Sonnet / Fable', match: /claude.*(?:sonnet|fable)/i, inputPerMillionUsd: 3, outputPerMillionUsd: 15, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
   { id: 'claude_haiku', label: 'Claude Haiku', match: /claude.*haiku/i, inputPerMillionUsd: 0.8, outputPerMillionUsd: 4, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
+  { id: 'gpt_6', label: 'GPT-6 / 6.1', match: /gpt-?6/i, inputPerMillionUsd: 2.0, outputPerMillionUsd: 12, cacheReadMultiplier: 0.1 },
   { id: 'gpt_5_mini', label: 'GPT-5 / 4.1 Mini', match: /(?:gpt-?4o|gpt-?4\.1|gpt-?5|o4)-?mini/i, inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.6, cacheReadMultiplier: 0.25 },
   { id: 'gpt_5', label: 'GPT-5', match: /gpt-?5/i, inputPerMillionUsd: 1.25, outputPerMillionUsd: 10, cacheReadMultiplier: 0.1 },
   { id: 'gpt_4o', label: 'GPT-4o / 4.1', match: /gpt-?4(?:\.1|o)/i, inputPerMillionUsd: 2.5, outputPerMillionUsd: 10, cacheReadMultiplier: 0.5 },
+  { id: 'gemini_4', label: 'Gemini 4', match: /gemini-?4|gemini.*(?:carbon|neon|hydrogen|helium)/i, inputPerMillionUsd: 2.0, outputPerMillionUsd: 12, cacheReadMultiplier: 0.1 },
   { id: 'gemini_3_pro', label: 'Gemini 3 Pro', match: /gemini-?3.*pro/i, inputPerMillionUsd: 2.0, outputPerMillionUsd: 12, cacheReadMultiplier: 0.1 },
   { id: 'gemini_3_flash', label: 'Gemini 3 Flash', match: /gemini-?3.*flash/i, inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5, cacheReadMultiplier: 0.1 },
   { id: 'gemini_pro', label: 'Gemini Pro', match: /gemini.*pro/i, inputPerMillionUsd: 1.25, outputPerMillionUsd: 10, cacheReadMultiplier: 0.25 },
   { id: 'gemini_flash', label: 'Gemini Flash', match: /gemini.*flash/i, inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6, cacheReadMultiplier: 0.25 },
   { id: 'deepseek_r1', label: 'DeepSeek R1 / Reasoner', match: /deepseek.*(?:r1|reasoner)/i, inputPerMillionUsd: 0.55, outputPerMillionUsd: 2.19, cacheReadMultiplier: 0.25 },
-  { id: 'deepseek_v3', label: 'DeepSeek V3', match: /deepseek/i, inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1, cacheReadMultiplier: 0.25 },
+  { id: 'deepseek_v3', label: 'DeepSeek V3 / V4 / Flash', match: /deepseek/i, inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1, cacheReadMultiplier: 0.25 },
   { id: 'grok', label: 'Grok', match: /grok/i, inputPerMillionUsd: 3, outputPerMillionUsd: 15, cacheReadMultiplier: 0.25 },
   { id: 'glm', label: 'GLM-4 / 5', match: /glm-?[45]/i, inputPerMillionUsd: 0.5, outputPerMillionUsd: 2.0, cacheReadMultiplier: 0.2 },
-  { id: 'minimax', label: 'MiniMax M2', match: /minimax/i, inputPerMillionUsd: 0.3, outputPerMillionUsd: 1.2, cacheReadMultiplier: 0.25 },
+  { id: 'minimax', label: 'MiniMax M2 / M4', match: /minimax/i, inputPerMillionUsd: 0.3, outputPerMillionUsd: 1.2, cacheReadMultiplier: 0.25 },
   { id: 'qwen', label: 'Qwen', match: /qwen/i, inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.2, cacheReadMultiplier: 0.25 },
 ];
 

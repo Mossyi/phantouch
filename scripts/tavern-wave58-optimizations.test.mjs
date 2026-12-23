@@ -348,13 +348,13 @@ test('Wave 58 #3/#4/#9/#10/#11/#12/#13/#14/#15/#16: UI, sandbox, neon theme, and
   assert.match(wbSrc, /Boolean\(entryDraft\) && subTab === 'worldbook'/);
   assert.match(wbSrc, /if \(updateSelected\(\{ entries \}, exists \? '条目已更新' : '条目已创建'\)\)/);
 
-  const chatSrc = readSrc('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.match(chatSrc, /\|\| impersonating\)\s*\?/);
   assert.doesNotMatch(chatSrc, /^import \{ DZMMApiClient \} from/m);
   assert.doesNotMatch(chatSrc, /^import \{ DRILL_DIFFICULTIES/m);
   assert.doesNotMatch(chatSrc, /^import \{ TavernMacroAutocompletePopover \} from/m);
 
-  const cardsSrc = readSrc('src/components/tavern/TavernCardsTab.tsx');
+  const cardsSrc = (readSrc('src/components/tavern/TavernCardsTab.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioModal.tsx'));
   assert.match(cardsSrc, /确定删除换装「\$\{cName\}」（共 \$\{cnt\} 张立绘）吗/);
   assert.match(cardsSrc, /const targetCardId = editingCard\.id;/);
 

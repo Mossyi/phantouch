@@ -34,6 +34,7 @@ export interface TavernConnectionProfile {
   excludeBodyParams?: string[];
   openRouterMiddleOut?: 'auto' | 'on' | 'off';
   openRouterProviders?: string[];
+  openRouterIgnoreProviders?: string[];
   openRouterQuantizations?: string[];
   openRouterAllowFallbacks?: boolean;
   /** ST 1.19 `bind_preset_to_connection`：切换该连接方案时自动联动切换的破甲/编排预设 ID */
@@ -107,7 +108,8 @@ export const normalizeReasoningEffort = (value: unknown): TavernReasoningEffort 
 export const normalizeThinkingBudget = (value: unknown): number | undefined => {
   if (value === undefined || value === null || value === '') return undefined;
   const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return undefined;
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  if (num === 0) return 0;
   return Math.min(32_768, Math.max(128, Math.round(num)));
 };
 
@@ -245,6 +247,13 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
         .filter(Boolean),
     )].slice(0, 12)
     : undefined;
+  const openRouterIgnoreProviders = Array.isArray(raw.openRouterIgnoreProviders)
+    ? [...new Set(
+      raw.openRouterIgnoreProviders
+        .map((p) => String(p || '').trim().slice(0, 48))
+        .filter(Boolean),
+    )].slice(0, 12)
+    : undefined;
   const openRouterQuantizations = Array.isArray(raw.openRouterQuantizations)
     ? [...new Set(
       raw.openRouterQuantizations
@@ -273,7 +282,7 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(raw.verbosity === 'auto' || raw.verbosity === 'low' || raw.verbosity === 'medium' || raw.verbosity === 'high' ? { verbosity: raw.verbosity } : {}),
     ...(raw.requestImageResolution === 'auto' || raw.requestImageResolution === 'low' || raw.requestImageResolution === 'high' ? { requestImageResolution: raw.requestImageResolution } : {}),
-    ...(thinkingBudget ? { thinkingBudget } : {}),
+    ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(promptCacheTtl ? { promptCacheTtl } : {}),
     ...(cachingAtDepth !== undefined ? { cachingAtDepth } : {}),
@@ -283,6 +292,7 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(excludeBodyParams && excludeBodyParams.length > 0 ? { excludeBodyParams } : {}),
     ...(openRouterMiddleOut ? { openRouterMiddleOut } : {}),
     ...(openRouterProviders && openRouterProviders.length > 0 ? { openRouterProviders } : {}),
+    ...(openRouterIgnoreProviders && openRouterIgnoreProviders.length > 0 ? { openRouterIgnoreProviders } : {}),
     ...(openRouterQuantizations && openRouterQuantizations.length > 0 ? { openRouterQuantizations } : {}),
     ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
     ...(boundPresetId ? { boundPresetId } : {}),
@@ -480,6 +490,7 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   excludeBodyParams: profile.excludeBodyParams ? [...profile.excludeBodyParams] : undefined,
   openRouterMiddleOut: profile.openRouterMiddleOut,
   openRouterProviders: profile.openRouterProviders ? [...profile.openRouterProviders] : undefined,
+  openRouterIgnoreProviders: profile.openRouterIgnoreProviders ? [...profile.openRouterIgnoreProviders] : undefined,
   openRouterQuantizations: profile.openRouterQuantizations ? [...profile.openRouterQuantizations] : undefined,
   openRouterAllowFallbacks: profile.openRouterAllowFallbacks,
   topK: profile.topK,

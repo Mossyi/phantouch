@@ -19,7 +19,7 @@ const { outputFiles: [compiled] } = buildSync({
 const mod = { exports: {} };
 new Function('require', 'module', 'exports', compiled.text)(require, mod, mod.exports);
 const { TavernStore, migrateLegacyBranchMemory, isTavernModelHistoryMessage, getLatestTavernContinuableAssistant } = mod.exports;
-const ast = ts.createSourceFile('TavernChatTab.tsx', fs.readFileSync('src/components/tavern/TavernChatTab.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const ast = ts.createSourceFile('TavernChatTab.tsx', (fs.readFileSync('src/components/tavern/TavernChatTab.tsx', 'utf8') + '\n' + fs.readFileSync('src/components/tavern/tavernSlashExecutor.ts', 'utf8')), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function bind(name, scope) {
   let expr;
   function visit(node) {

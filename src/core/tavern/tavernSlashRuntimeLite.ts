@@ -106,16 +106,23 @@ export const KNOWN_STSCRIPT_COMMANDS = new Set([
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'swipes-go', 'swipes-get', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
   'desc-switch', 'bgm', 'arena', 'transfer', 'reroll-pick',
   'filter', 'find', 'getat', 'setat', 're-test', 're-replace',
-  'persona-set', 'api', 'model', 'reasoning-toggle',
+  'persona-set', 'api', 'model', 'reasoning-toggle', 'trimstart', 'custom-css',
 ]);
 
+export interface StScriptPipelineSegment {
+  text: string;
+  /** Wave 63: STscript `||` 断管符标记——在执行本段前清空 state.pipe */
+  breakPipe: boolean;
+}
+
 /**
- * 按顶层管道符 `|` 拆分 STscript 脚本，自动忽略引号、`{{...}}` 与 `{: ... :}` 闭包块内的 `|`。
+ * 按顶层管道符 `|` / `||` 拆分 STscript 脚本，自动忽略引号、`{{...}}` 与 `{: ... :}` 闭包块内的 `|`。
  */
-export const splitStScriptPipeline = (script: string): string[] => {
+export const splitStScriptPipelineDetailed = (script: string): StScriptPipelineSegment[] => {
   const input = String(script || '');
-  const segments: string[] = [];
+  const segments: StScriptPipelineSegment[] = [];
   let current = '';
+  let nextBreakPipe = false;
   let quote: '"' | '\'' | null = null;
   let macroDepth = 0;
   let blockDepth = 0;
@@ -170,7 +177,6 @@ export const splitStScriptPipeline = (script: string): string[] => {
       continue;
     }
     if (blockDepth === 0 && macroDepth === 0) {
-      // 仅在词边界开启引号模式，避免尺寸单位（如 5"）或英文缩写（如 I'm / don't）把后续整条 `| /trigger` 管道吞成字面量
       if ((ch === '"' || ch === '\'') && (i === 0 || /[\s=,\[]/.test(input[i - 1]))) {
         quote = ch;
         current += ch;
@@ -179,9 +185,12 @@ export const splitStScriptPipeline = (script: string): string[] => {
     }
 
     if (ch === '|' && blockDepth === 0 && macroDepth === 0) {
+      const isDoublePipe = next === '|';
       const trimmed = current.trim();
-      if (trimmed) segments.push(trimmed);
+      if (trimmed) segments.push({ text: trimmed, breakPipe: nextBreakPipe });
       current = '';
+      nextBreakPipe = isDoublePipe;
+      if (isDoublePipe) i += 1;
       continue;
     }
 
@@ -189,9 +198,13 @@ export const splitStScriptPipeline = (script: string): string[] => {
   }
 
   const tail = current.trim();
-  if (tail) segments.push(tail);
+  if (tail) segments.push({ text: tail, breakPipe: nextBreakPipe });
   return segments;
 };
+
+export const splitStScriptPipeline = (script: string): string[] => (
+  splitStScriptPipelineDetailed(script).map((seg) => seg.text)
+);
 
 export const isTavernSlashScript = (rawInput: string): boolean => {
   const trimmed = String(rawInput || '').trim();

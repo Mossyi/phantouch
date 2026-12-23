@@ -1501,8 +1501,18 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 <span title="本条消息估算 Token 数">~{formatCompactTokens(estimatedMsgTokens)} tok</span>
               )}
               {typeof msg.usage?.cachedTokens === 'number' && msg.usage.cachedTokens > 0 && (
-                <span className={showImmersive ? 'text-emerald-300' : 'text-emerald-600 font-bold'}>
+                <span className={showImmersive ? 'text-emerald-300' : 'text-emerald-600 font-bold'} title="Prompt Cache 命中读取 Token">
                   ⚡缓存 {formatCompactTokens(msg.usage.cachedTokens)}
+                </span>
+              )}
+              {typeof msg.usage?.cacheCreationTokens === 'number' && msg.usage.cacheCreationTokens > 0 && (
+                <span className={showImmersive ? 'text-teal-200/90' : 'text-teal-600 font-semibold'} title="Prompt Cache 新建写入 Token">
+                  📝写缓存 {formatCompactTokens(msg.usage.cacheCreationTokens)}
+                </span>
+              )}
+              {typeof msg.usage?.reasoningTokens === 'number' && msg.usage.reasoningTokens > 0 && (
+                <span className={showImmersive ? 'text-violet-200/90' : 'text-violet-600 font-semibold'} title="模型推理 Token 消耗">
+                  🧠推理 {formatCompactTokens(msg.usage.reasoningTokens)}
                 </span>
               )}
               {typeof msg.thinkingDurationMs === 'number' && msg.thinkingDurationMs > 0 && (

@@ -640,7 +640,7 @@ export const recallSemanticTavernHistory = async (
     ...(options.excludeMessageIds || []),
     ...(options.blockedMessageIds || []),
   ]);
-  const corpus: Array<{ id: string; chunkIdx: number; role: 'user' | 'assistant'; text: string }> = [];
+  const corpus: Array<{ id: string; chunkIdx: number; role: 'user' | 'assistant'; text: string; fullText?: string }> = [];
   const eligibleMsgs = messages
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.hiddenFromAi && !excluded.has(m.id))
     .slice(-1_000);
@@ -650,7 +650,13 @@ export const recallSemanticTavernHistory = async (
     const chunks = splitTextIntoVectorChunks(cleanText, config.chunkSize, config.chunkOverlap);
     chunks.forEach((chunk, chunkIdx) => {
       if (chunk.length >= 6) {
-        corpus.push({ id: m.id, chunkIdx, role: m.role as 'user' | 'assistant', text: chunk });
+        corpus.push({
+          id: m.id,
+          chunkIdx,
+          role: m.role as 'user' | 'assistant',
+          text: chunk,
+          ...(chunkIdx === 0 ? { fullText: cleanText } : {}),
+        });
       }
     });
   }
@@ -664,19 +670,30 @@ export const recallSemanticTavernHistory = async (
   const endpointTag = vectorEndpointTag(config.baseUrl);
   const lookupMeta = cappedCorpus.map((item) => {
     const hash = contentHash(item.text);
-    const summaryHash = config.summarizeBeforeEmbed && item.chunkIdx === 0 ? contentHash(`sum1::${item.text}`) : '';
+    const summaryHash = config.summarizeBeforeEmbed && item.chunkIdx === 0
+      ? contentHash(`sum1::${item.fullText || item.text}`)
+      : '';
     const key = `${cardId}::${endpointTag}::${config.model}::${item.id}#${item.chunkIdx}`;
     return { item, hash, summaryHash, key };
   });
   const cachedMap = await getCachedVectorsBatch(lookupMeta.map((m) => m.key));
+  const summarizedHitMsgIds = new Set<string>();
   for (let i = 0; i < lookupMeta.length; i += 1) {
     const { item, hash, summaryHash, key } = lookupMeta[i];
+    if (item.chunkIdx > 0 && summarizedHitMsgIds.has(item.id)) continue;
     const cached = cachedMap.get(key);
-    if (cached && (cached.hash === hash || (summaryHash && cached.hash === summaryHash)) && cached.vector.length > 0) {
-      vectors[i] = cached.vector;
-    } else {
-      missing.push({ idx: i, item, key, hash });
+    if (cached && cached.vector.length > 0) {
+      if (summaryHash && cached.hash === summaryHash) {
+        vectors[i] = cached.vector;
+        summarizedHitMsgIds.add(item.id);
+        continue;
+      }
+      if (cached.hash === hash) {
+        vectors[i] = cached.vector;
+        continue;
+      }
     }
+    missing.push({ idx: i, item, key, hash });
   }
 
   // 单次最多增量嵌入 16 个分块 + 1 条 query，控制延迟与成本（更早的已缓存分块全量参与语义召回）

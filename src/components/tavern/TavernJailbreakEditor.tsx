@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { TavernStore } from '../../core/tavern/tavernData';
 import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
+import { DelimitedListInput } from './DelimitedListInput';
 import type { SillyTavernRegexScript } from '../../core/tavern/tavernRegexScripts';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tavernConnectionProfiles';
@@ -97,6 +98,7 @@ interface TavernJailbreakEditorProps {
   currentModelId?: string;
   onSaved?: (config: TavernJailbreakConfig) => void;
   onSamplersSynced?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const ROLE_STYLES: Record<TavernJailbreakRole, string> = {
@@ -137,6 +139,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   currentModelId,
   onSaved,
   onSamplersSynced,
+  onDirtyChange,
 }) => {
   const [config, setConfig] = useState<TavernJailbreakConfig>(() => loadTavernJailbreakConfig());
   const [savedNotice, setSavedNotice] = useState<string>('');
@@ -190,6 +193,10 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const dirtyRef = useRef<boolean>(false);
   latestConfigRef.current = config;
   dirtyRef.current = dirty;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   useEffect(() => () => {
     if (silentSaveTimerRef.current !== null) {
@@ -1415,6 +1422,13 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                 activePreset.importedSamplers.minP !== undefined ? `MinP=${activePreset.importedSamplers.minP}` : '',
                 activePreset.importedSamplers.repetitionPenalty !== undefined ? `RP=${activePreset.importedSamplers.repetitionPenalty}` : '',
                 activePreset.importedSamplers.seed !== undefined ? `Seed=${activePreset.importedSamplers.seed}` : '',
+                activePreset.importedSamplers.verbosity ? `Verbosity=${activePreset.importedSamplers.verbosity}` : '',
+                activePreset.importedSamplers.promptCacheTtl ? `CacheTTL=${activePreset.importedSamplers.promptCacheTtl}` : '',
+                activePreset.importedSamplers.continuePrefill ? 'ContinuePrefill' : '',
+                activePreset.importedSamplers.continuePostfix ? `Postfix=${JSON.stringify(activePreset.importedSamplers.continuePostfix)}` : '',
+                activePreset.importedSamplers.customBody && Object.keys(activePreset.importedSamplers.customBody).length > 0
+                  ? `CustomBody(${Object.keys(activePreset.importedSamplers.customBody).length})`
+                  : '',
               ].filter(Boolean).join(' · ')}
             </span>
             <button
@@ -1789,12 +1803,14 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                           placeholder="maxD"
                           className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono"
                         />
-                        <input
-                          type="text"
-                          value={(script.trimStrings || []).join('|')}
-                          onChange={(e) => updateActivePreset((p) => ({
+                        <DelimitedListInput
+                          values={script.trimStrings}
+                          joinSeparator="|"
+                          splitRegex={/\|/}
+                          trimItems={false}
+                          onChangeValues={(trimStrings) => updateActivePreset((p) => ({
                             ...p,
-                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, trimStrings: e.target.value ? e.target.value.split('|').filter(Boolean) : [] } : s),
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, trimStrings } : s),
                           }))}
                           placeholder="trim|..."
                           className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono"
@@ -2573,12 +2589,21 @@ export const TavernJailbreakModal: React.FC<TavernJailbreakModalProps> = ({
   onSaved,
   onSamplersSynced,
 }) => {
-  useOverlayBack(onClose, open);
+  const dirtyRef = useRef(false);
+  const handleSafeClose = () => {
+    if (dirtyRef.current && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      if (!window.confirm('当前破甲预设还有未保存修改，确定放弃并关闭吗？（点取消后可点击“保存配置”）')) {
+        return;
+      }
+    }
+    onClose();
+  };
+  useOverlayBack(handleSafeClose, open);
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
-      onClick={onClose}
+      onClick={handleSafeClose}
       className="fixed inset-0 z-[115] flex items-end justify-center bg-black/50 backdrop-blur-xs sm:items-center sm:p-4"
     >
       <div
@@ -2595,7 +2620,7 @@ export const TavernJailbreakModal: React.FC<TavernJailbreakModalProps> = ({
           </span>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleSafeClose}
             aria-label="关闭破甲设置"
             className="rounded-full p-1.5 text-slate-500 hover:bg-pink-50"
           >
@@ -2609,6 +2634,7 @@ export const TavernJailbreakModal: React.FC<TavernJailbreakModalProps> = ({
             currentModelId={currentModelId}
             onSaved={onSaved}
             onSamplersSynced={onSamplersSynced}
+            onDirtyChange={(isDirty) => { dirtyRef.current = isDirty; }}
           />
         </div>
       </div>

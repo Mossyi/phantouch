@@ -233,13 +233,13 @@ test('Wave 49.6 & 49.7: Selected-cards ZIP includes linked worldbooks & extractC
 });
 
 test('Wave 49.8: 8th lazy-split slimming (TavernApiAppearanceSection) & UI wiring invariants', () => {
-  const apiSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiTab.tsx'), 'utf8');
+  const apiSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   const appSecSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiAppearanceSection.tsx'), 'utf8');
-  const chatSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   const msgSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   const wbSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorldbookManager.tsx'), 'utf8');
   const extSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernExtensionsPanel.tsx'), 'utf8');
-  const cardsSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8');
+  const cardsSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
 
   assert.match(apiSrc, /lazy\(\(\) =>\s*import\('\.\/TavernApiAppearanceSection'\)/);
   assert.ok(apiSrc.includes('worldbookIncludeNames'));

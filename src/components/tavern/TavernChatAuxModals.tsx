@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { isNonComposingEnter } from '../../utils/ime';
+import { DelimitedListInput } from './DelimitedListInput';
 import {
   createPortal,
 } from 'react-dom';
@@ -1258,12 +1259,10 @@ export const TavernMemoryBookModal: React.FC<TavernMemoryBookModalProps> = ({
                       placeholder="词条标题"
                       className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-800 outline-none focus:border-violet-400"
                     />
-                    <input
-                      type="text"
-                      value={item.keywords.join(', ')}
-                      onChange={(e) => updateDraft(item.id, {
-                        keywords: e.target.value.split(/[,，、;；]+/).map((s) => s.trim()).filter(Boolean),
-                      })}
+                    <DelimitedListInput
+                      values={item.keywords}
+                      splitRegex={/[,，、;；]+/}
+                      onChangeValues={(keywords) => updateDraft(item.id, { keywords })}
                       placeholder="触发关键词（逗号分隔）"
                       className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-mono text-slate-600 outline-none focus:border-violet-400"
                     />

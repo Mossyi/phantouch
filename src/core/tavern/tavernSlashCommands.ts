@@ -7,6 +7,8 @@ import {
 import { estimateTavernTokenCount } from './tavernMemory';
 import { parseShockSlashInvocation } from './tavernShockTagBridge';
 import { evaluateTavernDiceRoll, type TavernDiceRollResult } from './tavernDice';
+import { expandTavernMacros } from './tavernMacros';
+import { hasNestedQuantifierRisk } from './tavernRegexScripts';
 import {
   KNOWN_STSCRIPT_COMMANDS,
   consumeEphemeralTavernPromptInjections,
@@ -15,6 +17,7 @@ import {
   isTavernSlashScript,
   setTavernPromptInjection,
   splitStScriptPipeline,
+  splitStScriptPipelineDetailed,
   type TavernPromptInjection,
 } from './tavernSlashRuntimeLite';
 
@@ -418,6 +421,8 @@ export interface TavernSlashScriptHost {
   setBackgroundLock?: (locked: boolean) => string | Promise<string>;
   /** Wave 49 `/reasoning-collapse` & `/reasoning-expand`：一键折叠或展开当前聊天全部思考块 */
   setAllReasoningCollapsed?: (collapsed: boolean) => string;
+  /** Wave 63: ST 1.20 `/custom-css`：开关或查询酒馆自定义 CSS 生效态 */
+  toggleCustomCss?: (mode?: 'on' | 'off' | 'toggle') => string;
   /** Wave 49 `/hide-all` & `/unhide-all`：一键隐藏或恢复全部消息可见性 */
   setHideAllMessages?: (hide: boolean) => string;
   /** STscript `/char-info [field]`：读取当前角色卡字段到管道 */
@@ -883,10 +888,10 @@ const parseRegexPatternSpec = (rawPattern: string): RegExp | null => {
   if (!trimmed || trimmed.length > 500) return null;
   try {
     const slashMatch = trimmed.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
-    if (slashMatch) {
-      return new RegExp(slashMatch[1], slashMatch[2]);
-    }
-    return new RegExp(trimmed, 'g');
+    const source = slashMatch ? slashMatch[1] : trimmed;
+    const flags = slashMatch ? slashMatch[2] : 'g';
+    if (hasNestedQuantifierRisk(source)) return null;
+    return new RegExp(source, flags);
   } catch {
     return null;
   }
@@ -1055,28 +1060,25 @@ const interpolateStepText = (
   state: ScriptRuntimeState,
   host: TavernSlashScriptHost,
 ): string => {
+  if (!text.includes('{{')) return text;
   const chatVars = host.getVariables();
   const globalVars = loadGlobalTavernVariables();
-  // 单遍替换：避免 {{pipe}} 中包含 {{getglobalvar::...}} 时被后续替换二次展开泄露数据
-  return text.replace(
-    /\{\{(pipe|roll_text|char|user|(?:var|getvar|getglobalvar)::[^}]{1,80})\}\}/gi,
-    (_full, expr: string) => {
-      const lower = expr.toLowerCase();
-      if (lower === 'pipe') return state.pipe;
-      if (lower === 'roll_text') return state.lastRollFormatted || state.pipe;
-      if (lower === 'char') return host.charName || '角色';
-      if (lower === 'user') return host.userName || '旅人';
-      const sepIdx = expr.indexOf('::');
-      if (sepIdx < 0) return '';
-      const op = expr.slice(0, sepIdx).toLowerCase();
-      const k = expr.slice(sepIdx + 2).trim();
-      if (!k) return '';
-      if (op === 'var') return readOwnVar(state.locals, k) ?? readOwnVar(chatVars, k) ?? '';
-      if (op === 'getvar') return readOwnVar(chatVars, k) ?? '';
-      if (op === 'getglobalvar') return readOwnVar(globalVars, k) ?? '';
-      return '';
-    },
-  );
+  // 单遍屏蔽 {{pipe}} / {{roll_text}} 防止管道文本包含 {{getglobalvar::...}} 时被二次宏展开泄露数据
+  const pipeTokens: string[] = [];
+  const shielded = text.replace(/\{\{(pipe|roll_text)\}\}/gi, (_full, kind: string) => {
+    const val = kind.toLowerCase() === 'pipe' ? state.pipe : (state.lastRollFormatted || state.pipe);
+    const idx = pipeTokens.push(val) - 1;
+    return `\uE000STPIPE_${idx}\uE001`;
+  });
+  const mergedVars: TavernVariableMap = { ...chatVars, ...state.locals };
+  const expanded = expandTavernMacros(shielded, {
+    char: host.charName || '角色',
+    user: host.userName || '旅人',
+    variables: mergedVars,
+    globalVariables: globalVars,
+  });
+  if (pipeTokens.length === 0) return expanded;
+  return expanded.replace(/\uE000STPIPE_(\d+)\uE001/g, (_m, idxStr: string) => pipeTokens[Number(idxStr)] ?? '');
 };
 
 const runPipelineSegments = async (
@@ -1091,7 +1093,7 @@ const runPipelineSegments = async (
     return false;
   }
 
-  const segments = splitStScriptPipeline(script);
+  const segments = splitStScriptPipelineDetailed(script);
   if (segments.length === 0) return false;
   let anyHandled = false;
 
@@ -1101,7 +1103,11 @@ const runPipelineSegments = async (
       state.abortedReason = `脚本执行步数已达安全上限 (${MAX_STSCRIPT_STEPS})`;
       break;
     }
-    const rawSeg = segments[segIdx];
+    const segObj = segments[segIdx];
+    if (segObj.breakPipe) {
+      state.pipe = '';
+    }
+    const rawSeg = segObj.text;
     // Wave 60: 支持独立一等闭包块 {: ... :} 直接执行
     if (rawSeg.startsWith('{:') && rawSeg.endsWith(':}')) {
       anyHandled = true;
@@ -1321,6 +1327,38 @@ const runPipelineSegments = async (
       }
 
       case 'setvar': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['key', 'index', 'as']));
+        if (named.index !== undefined) {
+          const key = (named.key || positional.split(/\s+/)[0] || '').trim();
+          const valRaw = named.key
+            ? (positional ? stripSurroundingQuotes(positional) : state.pipe)
+            : (positional.replace(/^[^\s]+\s*/, '') ? stripSurroundingQuotes(positional.replace(/^[^\s]+\s*/, '')) : state.pipe);
+          if (key && !['__proto__', 'constructor', 'prototype'].includes(key)) {
+            const curRaw = readOwnVar(host.getVariables(), key) ?? '';
+            const idxSpec = stripSurroundingQuotes(named.index).trim();
+            try {
+              const parsed = curRaw.trim() ? JSON.parse(curRaw) : (/^-?\d+$/.test(idxSpec) ? [] : {});
+              if (Array.isArray(parsed) && /^-?\d+$/.test(idxSpec)) {
+                const i = Number(idxSpec);
+                const targetIdx = i < 0 ? Math.max(0, parsed.length + i) : i;
+                parsed[targetIdx] = valRaw;
+                host.updateVariables({ [key]: JSON.stringify(parsed) });
+                state.pipe = valRaw;
+              } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !['__proto__', 'constructor', 'prototype'].includes(idxSpec)) {
+                (parsed as Record<string, unknown>)[idxSpec] = valRaw;
+                host.updateVariables({ [key]: JSON.stringify(parsed) });
+                state.pipe = valRaw;
+              }
+            } catch {
+              const fallbackObj: unknown[] | Record<string, unknown> = /^-?\d+$/.test(idxSpec) ? [] : {};
+              if (Array.isArray(fallbackObj)) fallbackObj[Math.max(0, Number(idxSpec))] = valRaw;
+              else if (!['__proto__', 'constructor', 'prototype'].includes(idxSpec)) fallbackObj[idxSpec] = valRaw;
+              host.updateVariables({ [key]: JSON.stringify(fallbackObj) });
+              state.pipe = valRaw;
+            }
+          }
+          break;
+        }
         const kv = parseKeyValArg(arg, state.pipe);
         if (kv) {
           host.updateVariables({ [kv.key]: kv.value });
@@ -1331,13 +1369,30 @@ const runPipelineSegments = async (
       }
 
       case 'getvar': {
-        const { named, positional } = parseNamedArgsAndRest(arg);
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['key', 'index']));
         const key = (named.key || positional.split(/\s+/)[0] || '').trim();
         if (key) {
           const val = readOwnVar(host.getVariables(), key);
-          state.pipe = val !== undefined ? val : '';
+          if (val !== undefined && named.index !== undefined) {
+            const idxSpec = stripSurroundingQuotes(named.index).trim();
+            let resolved = '';
+            try {
+              const parsed = JSON.parse(val);
+              if (Array.isArray(parsed) && /^-?\d+$/.test(idxSpec)) {
+                const i = Number(idxSpec);
+                const el = parsed[i < 0 ? parsed.length + i : i];
+                resolved = el === undefined || el === null ? '' : (typeof el === 'object' ? JSON.stringify(el) : String(el));
+              } else if (parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, idxSpec)) {
+                const el = (parsed as Record<string, unknown>)[idxSpec];
+                resolved = el === undefined || el === null ? '' : (typeof el === 'object' ? JSON.stringify(el) : String(el));
+              }
+            } catch {}
+            state.pipe = resolved;
+          } else {
+            state.pipe = val !== undefined ? val : '';
+          }
           if (isStandaloneSingle) {
-            host.notice(val !== undefined ? `${key} = ${val}` : `变量 ${key} 未定义`);
+            host.notice(val !== undefined ? `${key} = ${state.pipe}` : `变量 ${key} 未定义`);
           }
         }
         break;
@@ -1393,6 +1448,14 @@ const runPipelineSegments = async (
       }
 
       case 'flushvar': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const targetKey = stripSurroundingQuotes(named.key || positional.split(/\s+/)[0] || '').trim();
+        if (targetKey) {
+          host.updateVariables({ [targetKey]: null });
+          state.pipe = '';
+          if (isStandaloneSingle) host.notice(`已清除变量 ${targetKey}`);
+          break;
+        }
         if (host.flushVariables) {
           host.flushVariables();
         } else {
@@ -3204,22 +3267,34 @@ const runPipelineSegments = async (
           && state.locals[target].trim().startsWith('{:')
           && state.locals[target].trim().endsWith(':}')
         ) {
-          // Wave 60: 支持调用 /let 存入的一等闭包变量（含参数默认值与命名传参）
+          // Wave 60+63: 支持调用 /let 存入的一等闭包变量（含参数默认值、{{arg::k}} 替换与 try/finally 局部作用域恢复）
           const rawClosureBody = state.locals[target].trim().slice(2, -2).trim();
-          const { defaults, executable } = parseClosureHeaderParams(rawClosureBody);
+          const { defaults, executable: rawExec } = parseClosureHeaderParams(rawClosureBody);
           const mergedArgs: Record<string, string> = { ...defaults, ...callNamed };
+          const executable = Object.keys(mergedArgs).length > 0 && rawExec.includes('{{')
+            ? rawExec.replace(/\{\{arg::([^{}]{1,100})\}\}/gi, (_m, rawKey: string) => {
+                const key = rawKey.trim();
+                if (!key) return '';
+                if (Object.prototype.hasOwnProperty.call(mergedArgs, key)) return mergedArgs[key] ?? '';
+                const ci = Object.entries(mergedArgs).find(([k]) => k.toLowerCase() === key.toLowerCase());
+                return ci ? (ci[1] ?? '') : '';
+              })
+            : rawExec;
           const savedLocals: Record<string, string | undefined> = {};
           for (const [k, v] of Object.entries(mergedArgs)) {
             savedLocals[k] = state.locals[k];
             state.locals[k] = v;
           }
-          if (executable) {
-            await runPipelineSegments(executable, state, host, depth + 1, false);
-            if (state.returned) state.returned = false;
-          }
-          for (const [k, prev] of Object.entries(savedLocals)) {
-            if (prev === undefined) delete state.locals[k];
-            else state.locals[k] = prev;
+          try {
+            if (executable) {
+              await runPipelineSegments(executable, state, host, depth + 1, false);
+              if (state.returned) state.returned = false;
+            }
+          } finally {
+            for (const [k, prev] of Object.entries(savedLocals)) {
+              if (prev === undefined) delete state.locals[k];
+              else state.locals[k] = prev;
+            }
           }
         } else if (host.resolveQuickReplyScript) {
           const rawScriptText = host.resolveQuickReplyScript(target);
@@ -4042,6 +4117,33 @@ const runPipelineSegments = async (
           if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持 /reasoning-toggle');
+        }
+        break;
+      }
+
+      case 'trimstart': {
+        // ST 1.20.0 `/trimstart`：裁去开头不完整半句，识别 `.` / `!` / `?` / `。` / `！` / `？` / 换行符作为句尾边界
+        const source = stripSurroundingQuotes(arg || state.pipe || '');
+        const match = source.match(/^[\s\S]*?(?:[.!?。！？]+|\r?\n)\s*/);
+        const trimmed = match ? source.slice(match[0].length) : source;
+        state.pipe = trimmed;
+        if (isStandaloneSingle && trimmed) host.notice(trimmed.slice(0, 140));
+        break;
+      }
+
+      case 'custom-css': {
+        const lower = stripSurroundingQuotes(arg).trim().toLowerCase();
+        const mode: 'on' | 'off' | 'toggle' = (lower === 'on' || lower === 'true' || lower === '1' || lower === '开')
+          ? 'on'
+          : (lower === 'off' || lower === 'false' || lower === '0' || lower === '关')
+            ? 'off'
+            : 'toggle';
+        if (host.toggleCustomCss) {
+          const res = host.toggleCustomCss(mode);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /custom-css');
         }
         break;
       }

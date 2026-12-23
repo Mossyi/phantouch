@@ -1,6 +1,7 @@
 import { createTavernDocumentId } from '../../core/tavern/tavernDocumentBridge';
 import { useTavernDocumentBridge } from './useTavernDocumentBridge';
 import { useOverlayBack } from './useOverlayBack';
+import { DelimitedListTextarea } from './DelimitedListInput';
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -1156,10 +1157,11 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               </div>
               <label className="block text-[9.5px] font-bold text-[#6b5384]">
                 命中前修剪子串（trimStrings，每行一条，匹配结果将先移除这些子串）
-                <textarea
+                <DelimitedListTextarea
                   rows={2}
-                  value={(regexDraft.trimStrings || []).join('\n')}
-                  onChange={(e) => setRegexDraft({ ...regexDraft, trimStrings: e.target.value.split(/\r?\n/).filter((s) => s.length > 0) })}
+                  values={regexDraft.trimStrings || []}
+                  trimItems={false}
+                  onChangeValues={(trimStrings) => setRegexDraft({ ...regexDraft, trimStrings })}
                   placeholder="可选，每行一个需修剪的片段"
                   className="mt-1 w-full resize-y rounded-xl border border-violet-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
                 />
@@ -2183,68 +2185,6 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                           {c}
                         </button>
                       ))}
-                      {qrSets.length > 1 && (
-                        <div className="mt-2 border-t border-amber-100 pt-2 space-y-1">
-                          <div className="text-[9px] font-bold text-amber-800">
-                            🔗 ST 级联引用快捷集（contextList.set · 点击时在子菜单展开目标集的按钮）
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {qrSets
-                              .filter((s) => s.id !== editingQrDraft.setId)
-                              .map((otherSet) => {
-                                const curRefs = editingQrDraft.item.contextSets || [];
-                                const matchedRef = curRefs.find((r) => r.set.trim().toLowerCase() === otherSet.name.trim().toLowerCase());
-                                return (
-                                  <div
-                                    key={otherSet.id}
-                                    className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[9px] ${
-                                      matchedRef ? 'border-amber-400 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-600'
-                                    }`}
-                                  >
-                                    <label className="flex items-center gap-1 cursor-pointer font-bold">
-                                      <input
-                                        type="checkbox"
-                                        checked={Boolean(matchedRef)}
-                                        onChange={(e) => setEditingQrDraft((prev) => {
-                                          if (!prev) return null;
-                                          const prevRefs = prev.item.contextSets || [];
-                                          const nextRefs = e.target.checked
-                                            ? [...prevRefs.filter((r) => r.set.trim().toLowerCase() !== otherSet.name.trim().toLowerCase()), { set: otherSet.name }]
-                                            : prevRefs.filter((r) => r.set.trim().toLowerCase() !== otherSet.name.trim().toLowerCase());
-                                          return {
-                                            ...prev,
-                                            item: { ...prev.item, contextSets: nextRefs.length > 0 ? nextRefs : undefined },
-                                          };
-                                        })}
-                                        className="accent-amber-600 rounded"
-                                      />
-                                      {otherSet.name}
-                                    </label>
-                                    {matchedRef && (
-                                      <label className="flex items-center gap-0.5 border-l border-amber-200 pl-1 text-[8.5px] font-semibold text-amber-700 cursor-pointer" title="开启 isChained：点击子项前自动先执行父按钮指令">
-                                        <input
-                                          type="checkbox"
-                                          checked={Boolean(matchedRef.isChained)}
-                                          onChange={(e) => setEditingQrDraft((prev) => {
-                                            if (!prev) return null;
-                                            const nextRefs = (prev.item.contextSets || []).map((r) => (
-                                              r.set.trim().toLowerCase() === otherSet.name.trim().toLowerCase()
-                                                ? { ...r, isChained: e.target.checked || undefined }
-                                                : r
-                                            ));
-                                            return { ...prev, item: { ...prev.item, contextSets: nextRefs } };
-                                          })}
-                                          className="accent-violet-600 rounded"
-                                        />
-                                        链式
-                                      </label>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                          </div>
-                        </div>
-                      )}
                     </div>
                     <div className="space-y-1.5 rounded-xl border border-amber-200/80 bg-white/85 p-2">
                       <div className="flex items-center justify-between gap-2">

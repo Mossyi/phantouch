@@ -144,7 +144,7 @@ test('Wave 11 #3 & #4: /random, /calc safe arithmetic, /char-info, and AI Altern
     '雨滴敲打着窗棂，她抬眸看向 {{user}}。',
   );
 
-  const cardsSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernCardsTab.tsx'), 'utf8');
+  const cardsSrc = (fs.readFileSync(path.resolve('src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
   assert.match(cardsSrc, /✨ AI 生成开场白/);
   assert.match(cardsSrc, /buildAlternateGreetingPrompt/);
 });

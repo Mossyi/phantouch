@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useScrollIntoView } from './useScrollIntoView';
 import { useOverlayBack } from './useOverlayBack';
+import { DelimitedListInput } from './DelimitedListInput';
 import { exportTextFileWithResult } from '../../core/ui/exportFile';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
@@ -459,6 +460,20 @@ export const TavernWorldbookManager: React.FC = () => {
               ...entry.characterFilter,
               ...(entry.characterFilter.names ? { names: [...entry.characterFilter.names] } : {}),
               ...(entry.characterFilter.tags ? { tags: [...entry.characterFilter.tags] } : {}),
+              ...(entry.characterFilter.requiredNames ? { requiredNames: [...entry.characterFilter.requiredNames] } : {}),
+              ...(entry.characterFilter.requiredTags ? { requiredTags: [...entry.characterFilter.requiredTags] } : {}),
+              ...(entry.characterFilter.excludedNames ? { excludedNames: [...entry.characterFilter.excludedNames] } : {}),
+              ...(entry.characterFilter.excludedTags ? { excludedTags: [...entry.characterFilter.excludedTags] } : {}),
+            },
+          }
+        : {}),
+      ...(entry.personaFilter
+        ? {
+            personaFilter: {
+              ...entry.personaFilter,
+              ...(entry.personaFilter.names ? { names: [...entry.personaFilter.names] } : {}),
+              ...(entry.personaFilter.requiredNames ? { requiredNames: [...entry.personaFilter.requiredNames] } : {}),
+              ...(entry.personaFilter.excludedNames ? { excludedNames: [...entry.personaFilter.excludedNames] } : {}),
             },
           }
         : {}),
@@ -2967,17 +2982,17 @@ export const TavernWorldbookManager: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          max="3"
+                          max="10"
                           value={entryDraft.delayUntilRecursion === true ? 1 : typeof entryDraft.delayUntilRecursion === 'number' ? entryDraft.delayUntilRecursion : 0}
                           onChange={(e) => {
-                            const v = Math.max(0, Math.min(3, Math.round(Number(e.target.value) || 0)));
+                            const v = Math.max(0, Math.min(10, Math.round(Number(e.target.value) || 0)));
                             setEntryDraft({ ...entryDraft, delayUntilRecursion: v > 0 ? v : undefined });
                           }}
                           className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px]"
                         />
                       </label>
                     </div>
-                    <div className="flex flex-wrap gap-3 font-semibold text-slate-600">
+                    <div className="flex flex-wrap items-center gap-3 font-semibold text-slate-600">
                       <label className="flex items-center gap-1 cursor-pointer">
                         <input
                           type="checkbox"
@@ -2996,14 +3011,23 @@ export const TavernWorldbookManager: React.FC = () => {
                         />
                         阻止向后级联 (Prevent Recursion)
                       </label>
-                      <label className="flex items-center gap-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(entryDraft.useGroupScoring)}
-                          onChange={(e) => setEntryDraft({ ...entryDraft, useGroupScoring: e.target.checked })}
-                          className="accent-indigo-600 rounded"
-                        />
-                        按关键词命中分竞争 (Group Scoring)
+                      <label className="inline-flex items-center gap-1.5">
+                        <span>组评分竞争 (Group Scoring)</span>
+                        <select
+                          value={entryDraft.useGroupScoring === true ? 'true' : entryDraft.useGroupScoring === false ? 'false' : 'global'}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setEntryDraft({
+                              ...entryDraft,
+                              useGroupScoring: v === 'true' ? true : v === 'false' ? false : undefined,
+                            });
+                          }}
+                          className="rounded-md border border-indigo-200 bg-white px-1.5 py-0.5 text-[9.5px] font-bold text-slate-700"
+                        >
+                          <option value="global">跟随全局设置</option>
+                          <option value="true">强制开启</option>
+                          <option value="false">强制关闭</option>
+                        </select>
                       </label>
                     </div>
                     <label className="block font-bold text-slate-600">
@@ -3061,11 +3085,10 @@ export const TavernWorldbookManager: React.FC = () => {
                         </label>
                       </div>
                       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                        <input
-                          type="text"
-                          value={(entryDraft.characterFilter?.names || []).join(', ')}
-                          onChange={(e) => {
-                            const names = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        <DelimitedListInput
+                          values={entryDraft.characterFilter?.names}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(names) => {
                             const prev = entryDraft.characterFilter || {};
                             const next = { ...prev, names: names.length > 0 ? names : undefined };
                             const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
@@ -3074,11 +3097,10 @@ export const TavernWorldbookManager: React.FC = () => {
                           placeholder="任一角色名 one_of（逗号分隔，如：莲, Ren）"
                           className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px]"
                         />
-                        <input
-                          type="text"
-                          value={(entryDraft.characterFilter?.tags || []).join(', ')}
-                          onChange={(e) => {
-                            const tags = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        <DelimitedListInput
+                          values={entryDraft.characterFilter?.tags}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(tags) => {
                             const prev = entryDraft.characterFilter || {};
                             const next = { ...prev, tags: tags.length > 0 ? tags : undefined };
                             const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
@@ -3087,11 +3109,10 @@ export const TavernWorldbookManager: React.FC = () => {
                           placeholder="任一角色标签 one_of（逗号分隔，如：幻想, RPG）"
                           className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px]"
                         />
-                        <input
-                          type="text"
-                          value={(entryDraft.characterFilter?.requiredTags || []).join(', ')}
-                          onChange={(e) => {
-                            const requiredTags = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        <DelimitedListInput
+                          values={entryDraft.characterFilter?.requiredTags}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(requiredTags) => {
                             const prev = entryDraft.characterFilter || {};
                             const next = { ...prev, requiredTags: requiredTags.length > 0 ? requiredTags : undefined };
                             const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
@@ -3100,11 +3121,10 @@ export const TavernWorldbookManager: React.FC = () => {
                           placeholder="必含标签 required（AND，全部满足才触发）"
                           className="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[9.5px]"
                         />
-                        <input
-                          type="text"
-                          value={(entryDraft.characterFilter?.requiredNames || []).join(', ')}
-                          onChange={(e) => {
-                            const requiredNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        <DelimitedListInput
+                          values={entryDraft.characterFilter?.requiredNames}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(requiredNames) => {
                             const prev = entryDraft.characterFilter || {};
                             const next = { ...prev, requiredNames: requiredNames.length > 0 ? requiredNames : undefined };
                             const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
@@ -3113,17 +3133,28 @@ export const TavernWorldbookManager: React.FC = () => {
                           placeholder="必含角色名 required（AND，逗号分隔）"
                           className="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[9.5px]"
                         />
-                        <input
-                          type="text"
-                          value={(entryDraft.characterFilter?.excludedNames || []).join(', ')}
-                          onChange={(e) => {
-                            const excludedNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        <DelimitedListInput
+                          values={entryDraft.characterFilter?.excludedNames}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(excludedNames) => {
                             const prev = entryDraft.characterFilter || {};
                             const next = { ...prev, excludedNames: excludedNames.length > 0 ? excludedNames : undefined };
                             const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
                             setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
                           }}
                           placeholder="排除角色名 excluded（NOT，命中即跳过）"
+                          className="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                        <DelimitedListInput
+                          values={entryDraft.characterFilter?.excludedTags}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(excludedTags) => {
+                            const prev = entryDraft.characterFilter || {};
+                            const next = { ...prev, excludedTags: excludedTags.length > 0 ? excludedTags : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
+                            setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
+                          }}
+                          placeholder="排除角色标签 excludedTags（NOT，命中即跳过）"
                           className="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 text-[9.5px]"
                         />
                       </div>
@@ -3147,11 +3178,10 @@ export const TavernWorldbookManager: React.FC = () => {
                         </label>
                       </div>
                       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                        <input
-                          type="text"
-                          value={(entryDraft.personaFilter?.names || []).join(', ')}
-                          onChange={(e) => {
-                            const names = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        <DelimitedListInput
+                          values={entryDraft.personaFilter?.names}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(names) => {
                             const prev = entryDraft.personaFilter || {};
                             const next = { ...prev, names: names.length > 0 ? names : undefined };
                             const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
@@ -3160,11 +3190,10 @@ export const TavernWorldbookManager: React.FC = () => {
                           placeholder="限定玩家人设 one_of（逗号分隔）"
                           className="w-full rounded-lg border border-violet-200 bg-white px-2 py-1 text-[9.5px]"
                         />
-                        <input
-                          type="text"
-                          value={(entryDraft.personaFilter?.requiredNames || []).join(', ')}
-                          onChange={(e) => {
-                            const requiredNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        <DelimitedListInput
+                          values={entryDraft.personaFilter?.requiredNames}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(requiredNames) => {
                             const prev = entryDraft.personaFilter || {};
                             const next = { ...prev, requiredNames: requiredNames.length > 0 ? requiredNames : undefined };
                             const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
@@ -3173,11 +3202,10 @@ export const TavernWorldbookManager: React.FC = () => {
                           placeholder="必含玩家人设 required（AND）"
                           className="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[9.5px]"
                         />
-                        <input
-                          type="text"
-                          value={(entryDraft.personaFilter?.excludedNames || []).join(', ')}
-                          onChange={(e) => {
-                            const excludedNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                        <DelimitedListInput
+                          values={entryDraft.personaFilter?.excludedNames}
+                          splitRegex={/[,，]/}
+                          onChangeValues={(excludedNames) => {
                             const prev = entryDraft.personaFilter || {};
                             const next = { ...prev, excludedNames: excludedNames.length > 0 ? excludedNames : undefined };
                             const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);

@@ -139,14 +139,14 @@ test('Wave 32 #3 & #4 & #5 & #6: ST themes, RA_CountCharTokens, In-Chat Profile 
   }
   assert.ok(themes.TAVERN_CARD_THEME_PRESETS.length >= 10);
 
-  const apiSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8');
+  const apiSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   assert.ok(apiSrc.includes('value="gemma4"'));
   assert.ok(apiSrc.includes('value="openai_harmony"'));
   assert.ok(apiSrc.includes('generationConfig.touchSwipeGestures'));
   assert.ok(apiSrc.includes('generationConfig.doubleTapEditMessage'));
   assert.ok(apiSrc.includes('generationConfig.collapseLongOldMessages'));
 
-  const cardsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8');
+  const cardsSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
   assert.ok(cardsSrc.includes('data-card-token-breakdown="true"'));
   assert.ok(cardsSrc.includes('实时 Token 细分'));
 
@@ -154,7 +154,7 @@ test('Wave 32 #3 & #4 & #5 & #6: ST themes, RA_CountCharTokens, In-Chat Profile 
   assert.ok(modalsSrc.includes('saveCardImagePrompt'));
   assert.ok(modalsSrc.includes('naturalChatTrigger'));
 
-  const chatSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   assert.ok(chatSrc.includes('data-inchat-profile-switcher="true"'));
   assert.ok(chatSrc.includes('detectNaturalImagineIntent'));
   assert.ok(!chatSrc.includes('好感'), 'TavernChatTab.tsx must NEVER contain 好感');

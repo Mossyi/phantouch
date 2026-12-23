@@ -22,7 +22,7 @@ export default defineConfig({
           if (/\/src\/core\/(apiBaseUrl|apiKeyPool|httpClient|llmConfig)\.ts$/.test(id)) return 'app-libs';
           if (/\/src\/core\/ai\/(sseParser|llmRequestPenalties|instructTemplates)\.ts$/.test(id)) return 'app-libs';
           if (/\/src\/core\/voice\/(siliconflowTts|volcengineTts|volcenginePlanSpeech|audioBinary)\.ts$/.test(id)) return 'app-libs';
-          if (id.includes('/src/core/haptics/') || id.includes('/src/core/platform/') || id.endsWith('/src/core/tavern/tavernFullscreenBridge.ts') || id.endsWith('/src/components/tavern/useOverlayBack.ts')) return 'app-libs';
+          if (id.includes('/src/core/haptics/') || id.includes('/src/core/platform/') || id.endsWith('/src/core/tavern/tavernFullscreenBridge.ts') || id.endsWith('/src/components/tavern/useOverlayBack.ts') || id.endsWith('/src/components/tavern/DelimitedListInput.tsx')) return 'app-libs';
           if (/\/src\/core\/tavern\/(tavernTextSanitizer|tavernCodeShield|immersiveEnvelope|immersivePlayerStatus)\.ts$/.test(id)) return 'tavern-text-core';
           if (id.includes('/src/core/voice/')) return 'voice-core';
           if (id.endsWith('/src/core/deviceManager.ts') || id.includes('/src/core/bluetooth/') || id.includes('/src/core/protocol/') || id.includes('/src/core/bridge/')) return 'hardware-core';
@@ -60,6 +60,7 @@ export default defineConfig({
             if (/\/(tavernSlashCommands)\.ts$/.test(id)) return 'tavern-slash-engine';
             if (/\/(tavernVariables|tavernHardwareDispatch|tavernShockTagBridge|tavernSlashRuntimeLite|tavernMacros|tavernRegexScripts|tavernAuthorNote)\.ts$/.test(id)) return 'tavern-script-engine';
             if (/\/(tavernData|tavernBranchMemory)\.ts$/.test(id)) return 'tavern-core';
+            if (/\/(immersiveStory|storyInteractions|immersiveTemplates|immersiveGroupSettings|immersiveTemplateLibrary)\.ts$/.test(id)) return 'tavern-immersive-core';
             return 'tavern-foundation';
           }
           return undefined;

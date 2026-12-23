@@ -1079,7 +1079,10 @@ const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
     const prev = out[out.length - 1];
     const blockedByToolBoundary = preserveToolBoundaries && (isToolBoundaryMessage(prev) || isToolBoundaryMessage(item));
     const blockedByCacheBoundary = prev?.role === 'system' && prev.cacheControl === true && item.cacheControl !== true;
-    if (prev && prev.role === item.role && !blockedByToolBoundary && !blockedByCacheBoundary) {
+    const blockedBySpeakerBoundary = Boolean(
+      prev && prev.role !== 'system' && (prev.name || item.name) && (prev.name || '') !== (item.name || ''),
+    );
+    if (prev && prev.role === item.role && !blockedByToolBoundary && !blockedByCacheBoundary && !blockedBySpeakerBoundary) {
       const mergedContent = [prev.content, item.content].filter((part) => part && part.trim()).join('\n\n');
       const prevImages = Array.isArray(prev.images) ? prev.images : [];
       const nextImages = Array.isArray(item.images) ? item.images : [];
@@ -1488,10 +1491,12 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
 
   if (!config.enabled || !preset) {
     let baseMessages = injectDepthEntriesIntoMessages(rawInputMessages, input.depthEntries, Date.now());
-    if (effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2) {
+    if (effectiveNamesBehavior === 0 || effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2) {
       baseMessages = applyNamesBehaviorToMessages(baseMessages, effectiveNamesBehavior, {
         char: input.macroContext?.char,
         user: input.macroContext?.user,
+      }, {
+        isGroup: input.trigger === 'group',
       });
     }
     if (tailReminder) {
@@ -1516,10 +1521,12 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   }
 
   // 保留原始对话消息基准数组（未混入外部 @D 条目），确保外部 @D 世界书/作者注释与预设 @D 深度条目均按真实对话轮次计算偏移，互不挤压错位
-  const baseMessages = (effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2)
+  const baseMessages = (effectiveNamesBehavior === 0 || effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2)
     ? applyNamesBehaviorToMessages(rawInputMessages, effectiveNamesBehavior, {
         char: input.macroContext?.char,
         user: input.macroContext?.user,
+      }, {
+        isGroup: input.trigger === 'group',
       })
     : rawInputMessages;
 
@@ -2288,11 +2295,14 @@ const parseSillyTavernPreset = (
       } else if (phase === 'before_char') {
         phase = 'after_char';
       }
+      const markerHasCacheBp = raw.cache_breakpoint === true || raw.cache_control === true;
       const existingIdx = insertedMarkers.get(mappedMarker);
       if (existingIdx === undefined) {
         if (entries.length < TAVERN_JAILBREAK_MAX_ENTRIES) {
           insertedMarkers.set(mappedMarker, entries.length);
-          entries.push(createMarkerTavernJailbreakEntry(mappedMarker, ref.enabled));
+          const markerEntry = createMarkerTavernJailbreakEntry(mappedMarker, ref.enabled);
+          if (markerHasCacheBp) markerEntry.cacheBreakpoint = true;
+          entries.push(markerEntry);
         }
       } else if (!entries[existingIdx].enabled && ref.enabled) {
         // 原槽位处于禁用状态（如 worldInfoBefore 禁用而 worldInfoAfter 启用），将槽位移动到实际启用的位置
@@ -2301,7 +2311,9 @@ const parseSillyTavernPreset = (
           if (v > existingIdx) insertedMarkers.set(k, v - 1);
         }
         insertedMarkers.set(mappedMarker, entries.length);
-        entries.push(createMarkerTavernJailbreakEntry(mappedMarker, true));
+        const markerEntry = createMarkerTavernJailbreakEntry(mappedMarker, true);
+        if (markerHasCacheBp) markerEntry.cacheBreakpoint = true;
+        entries.push(markerEntry);
         skippedMarkers += 1;
       } else {
         skippedMarkers += 1;
@@ -2710,7 +2722,13 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
     preset.entries.forEach((entry, idx) => {
       if (entry.marker) {
         const meta = EXPORT_MARKER_IDENTIFIER[entry.marker];
-        prompts.push({ identifier: meta.identifier, name: meta.name, system_prompt: true, marker: true });
+        prompts.push({
+          identifier: meta.identifier,
+          name: meta.name,
+          system_prompt: true,
+          marker: true,
+          ...(entry.cacheBreakpoint === true ? { cache_breakpoint: true } : {}),
+        });
         order.push({ identifier: meta.identifier, enabled: entry.enabled });
       } else {
         const forceInChat = entry.position === 'in_chat' && (entry.depth > 0 || chatHistIdx < 0 || idx < chatHistIdx);

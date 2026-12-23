@@ -98,7 +98,8 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
   };
   const moveDocToScope = async (doc: TavernDataBankDoc, targetScope: TavernDataBankScope) => {
     const store = TavernStore.getInstance();
-    const targetCardId = dbBindCardId || doc.boundCardIds[0] || store.getActiveCard()?.id;
+    const effectiveBindCardId = dbBindCardId && dbBindCardId !== '__current_chat__' ? dbBindCardId : '';
+    const targetCardId = effectiveBindCardId || doc.boundCardIds[0] || store.getActiveCard()?.id;
     let sessionKey: string | undefined;
     if (targetScope !== 'global' && !targetCardId) {
       onNotify('未找到目标角色，未迁移知识库文档');

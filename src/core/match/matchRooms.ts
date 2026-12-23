@@ -1181,7 +1181,7 @@ export const resolveMatchLlmRuntime = async (
       const generationOptions: Partial<LlmGenerationOptions> = {
         protocol: matched.provider === 'custom' ? matched.protocol : 'openai',
         ...(matched.reasoningEffort ? { reasoningEffort: matched.reasoningEffort } : {}),
-        ...(matched.thinkingBudget ? { thinkingBudget: matched.thinkingBudget } : {}),
+        ...(matched.thinkingBudget !== undefined ? { thinkingBudget: matched.thinkingBudget } : {}),
         ...(matched.enablePromptCache ? { enablePromptCache: true } : {}),
         ...(matched.topK !== undefined ? { topK: matched.topK } : {}),
         ...(matched.minP !== undefined ? { minP: matched.minP } : {}),
@@ -1227,7 +1227,7 @@ export const resolveMatchLlmRuntime = async (
         const generationOptions: Partial<LlmGenerationOptions> = {
           protocol: tavernModel.provider === 'custom' ? tavernModel.protocol : 'openai',
           ...(tavernModel.reasoningEffort ? { reasoningEffort: tavernModel.reasoningEffort } : {}),
-          ...(tavernModel.thinkingBudget ? { thinkingBudget: tavernModel.thinkingBudget } : {}),
+          ...(tavernModel.thinkingBudget !== undefined ? { thinkingBudget: tavernModel.thinkingBudget } : {}),
           ...(tavernModel.enablePromptCache ? { enablePromptCache: true } : {}),
           ...(tavernModel.topK !== undefined ? { topK: tavernModel.topK } : {}),
           ...(tavernModel.minP !== undefined ? { minP: tavernModel.minP } : {}),

@@ -1540,6 +1540,11 @@ const commitWorldbookTimingMatches = (
         sessionStates = new Map<string, EntryTimingState>();
         runtimeTimingStore.set(sessionKey, sessionStates);
       }
+      const prevTiming = sessionStates.get(key);
+      // Wave 63: @@keep_activate_after_match 已在更早轮次永久激活时保留最初 activatedAtTurn，防后续轮次重抽/切 Swipe 误删永久激活态
+      if (parsedDeco.keepActivateAfterMatch === true && prevTiming && typeof prevTiming.activatedAtTurn === 'number' && prevTiming.activatedAtTurn < turnCount) {
+        continue;
+      }
       const stickyEnd = stickyTurns > 0 ? turnCount + stickyTurns - 1 : turnCount;
       sessionStates.set(key, {
         activatedAtTurn: turnCount,

@@ -558,6 +558,25 @@ export class TavernCardParser {
             }
           : undefined,
         worldBookEntries,
+        ...(() => {
+          if (!Array.isArray(charData.assets) || charData.assets.length === 0) return {};
+          const v3Assets: Record<string, string> = {};
+          const v3AssetTypes: Record<string, string> = {};
+          for (const rawAsset of charData.assets.slice(0, 32)) {
+            if (!rawAsset || typeof rawAsset !== 'object') continue;
+            const uri = typeof (rawAsset as any).uri === 'string' ? (rawAsset as any).uri.trim() : '';
+            if (!/^(?:https:\/\/|data:(?:image|audio|video|font|text\/css|application\/json))/i.test(uri)) continue;
+            if (uri.length > 2_000_000) continue;
+            const assetName = this.cleanText((rawAsset as any).name, '', 80);
+            if (!assetName) continue;
+            v3Assets[assetName] = uri;
+            const assetType = this.cleanText((rawAsset as any).type, '', 40);
+            if (assetType) v3AssetTypes[assetName] = assetType;
+          }
+          return Object.keys(v3Assets).length > 0
+            ? { v3Assets, ...(Object.keys(v3AssetTypes).length > 0 ? { v3AssetTypes } : {}) }
+            : {};
+        })(),
         ...(worldBookName ? { worldBookName } : {}),
         ...(worldBookScanDepth ? { worldBookScanDepth } : {}),
         ...(worldBookTokenBudget ? { worldBookTokenBudget } : {}),
@@ -1508,10 +1527,15 @@ export class TavernCardParser {
         (v2Obj.data as Record<string, unknown>).avatar = 'none';
       }
     }
+    const v3DataForPng: Record<string, unknown> = {
+      ...(v2Obj.data && typeof v2Obj.data === 'object' && !Array.isArray(v2Obj.data) ? (v2Obj.data as Record<string, unknown>) : {}),
+      group_only_greetings: Array.isArray(card.groupOnlyGreetings) ? card.groupOnlyGreetings : [],
+    };
     const v3Obj: Record<string, unknown> = {
       ...v2Obj,
       spec: 'chara_card_v3',
       spec_version: '3.0',
+      data: v3DataForPng,
     };
     const embedded = embedCardMetadataIntoPng(rawPng, v2Obj, v3Obj);
     const safeBuffer = new Uint8Array(embedded.byteLength);
@@ -1600,6 +1624,7 @@ export class TavernCardParser {
 
     const v3Data: Record<string, unknown> = {
       ...v2Obj.data,
+      group_only_greetings: Array.isArray(card.groupOnlyGreetings) ? card.groupOnlyGreetings : [],
       ...(assetsManifest.length > 0 ? { assets: assetsManifest } : {}),
     };
     // 已写入 assets/* 二进制条目的头像/表情不再在 card.json 里重复塞入超大 Base64，避免 .charx 体积暴涨且无法二次导入
