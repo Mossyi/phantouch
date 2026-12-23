@@ -1904,14 +1904,19 @@ export const matchTavernWorldbooks = (
             : (entry.matchWholeWords === null || entry.matchWholeWords === undefined
                 ? Boolean(options.defaultMatchWholeWords)
                 : entry.matchWholeWords);
+          const resolvedUseRegex = parsedDeco.useRegexOverride !== undefined
+            ? parsedDeco.useRegexOverride
+            : entry.useRegex;
           const effectiveMatchEntry = (
             resolvedCaseSensitive !== entry.caseSensitive
             || resolvedMatchWholeWords !== entry.matchWholeWords
+            || resolvedUseRegex !== entry.useRegex
           )
             ? {
                 ...entry,
                 caseSensitive: resolvedCaseSensitive,
                 matchWholeWords: resolvedMatchWholeWords,
+                useRegex: resolvedUseRegex,
               }
             : entry;
           if (effectiveScanText && parsedDeco.excludeKeys.some((ek) => containsKeyword(effectiveScanText, ek, effectiveMatchEntry, options.macroContext))) {
@@ -1940,7 +1945,7 @@ export const matchTavernWorldbooks = (
           ...(parsedDeco.ignoreOnMaxContext ? { ignoreBudget: false, decorators: Array.from(new Set([...(entry.decorators || []), '@@ignore_on_max_context'])) } : {}),
         };
         candidates.push({
-          match: { bookId: book.id, bookName: book.name, entry: resolvedEntry },
+          match: { bookId: book.id, bookName: book.name, entry: resolvedEntry, triggerSource: 'fallback' },
           score: 1,
           isCharBound,
           wasStickyActive: isStickyActive,
@@ -2134,11 +2139,18 @@ export const buildTavernWorldbookInjection = (
       noteDrop();
       continue;
     }
-    const hasLiveMacroCallbacks = Boolean(
-      effectiveMacroContext && (effectiveMacroContext.onVariableChange || effectiveMacroContext.onGlobalVariableChange),
+    const hasLiveMacroState = Boolean(
+      effectiveMacroContext
+      && !effectiveMacroContext.readOnly
+      && (
+        effectiveMacroContext.variables
+        || effectiveMacroContext.globalVariables
+        || effectiveMacroContext.onVariableChange
+        || effectiveMacroContext.onGlobalVariableChange
+      ),
     );
     const previewCtx: TavernMacroContext | undefined = effectiveMacroContext
-      ? (hasLiveMacroCallbacks
+      ? (hasLiveMacroState
           ? {
               ...effectiveMacroContext,
               variables: effectiveMacroContext.variables ? { ...effectiveMacroContext.variables } : undefined,
@@ -2160,6 +2172,16 @@ export const buildTavernWorldbookInjection = (
       return text;
     };
     let expanded = expandAndFilter(previewCtx);
+    // Wave 66: 纯变量/逻辑型世界书词条（如 {{setvar::...}} / {{addvar::...}} 展开为空串）
+    // 提交宏副作用并记录命中/automationId，但不发出空文本块，也不误报为预算截断丢弃
+    if (!expanded.trim() && match.entry.content.includes('{{')) {
+      if (hasLiveMacroState && effectiveMacroContext) {
+        expandAndFilter(effectiveMacroContext);
+      }
+      if (match.entry.automationId?.trim()) automationIdSet.add(match.entry.automationId.trim());
+      acceptedMatches.push(match);
+      continue;
+    }
     let body = expanded.slice(0, charsLeft - heading.length);
     const dropOnOverflow = Boolean(match.entry.decorators?.some((d) => /^@@ignore_on_max_context\b/i.test(d.trim())));
     if (dropOnOverflow && (body.length < expanded.length || blockCost(body) > remaining)) {
@@ -2181,8 +2203,8 @@ export const buildTavernWorldbookInjection = (
       noteDrop();
       continue;
     }
-    // Wave 65: 仅确认本词条未被预算丢弃后，才用真实写回调重跑一次宏以提交 {{setvar}}/{{addvar}} 副作用
-    if (hasLiveMacroCallbacks && effectiveMacroContext) {
+    // Wave 65/66: 仅确认本词条未被预算丢弃后，才用真实宏上下文（含 variables/globalVariables 与写回调）提交 {{setvar}}/{{addvar}} 副作用
+    if (hasLiveMacroState && effectiveMacroContext) {
       expanded = expandAndFilter(effectiveMacroContext);
       body = expanded.slice(0, charsLeft - heading.length);
       if (blockCost(body) > remaining) {
@@ -2394,7 +2416,7 @@ export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknow
       ...(entry.group ? { group: entry.group } : {}),
       ...(entry.groupOverride ? { groupOverride: true } : {}),
       ...(entry.groupWeight !== undefined ? { groupWeight: entry.groupWeight } : {}),
-      ...(entry.useGroupScoring ? { useGroupScoring: true } : {}),
+      ...(entry.useGroupScoring !== null && entry.useGroupScoring !== undefined ? { useGroupScoring: entry.useGroupScoring } : {}),
       ...(entry.ignoreBudget ? { ignoreBudget: true } : {}),
       ...(entry.delayUntilRecursion !== undefined ? { delayUntilRecursion: entry.delayUntilRecursion } : {}),
       ...(entry.scanDepth !== undefined ? { scanDepth: entry.scanDepth } : {}),
@@ -2425,7 +2447,7 @@ export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknow
         ...(entry.group ? { group: entry.group } : {}),
         ...(entry.groupOverride ? { group_override: true } : {}),
         ...(entry.groupWeight !== undefined ? { group_weight: entry.groupWeight } : {}),
-        ...(entry.useGroupScoring ? { use_group_scoring: true } : {}),
+        ...(entry.useGroupScoring !== null && entry.useGroupScoring !== undefined ? { use_group_scoring: entry.useGroupScoring } : {}),
         ...(entry.ignoreBudget ? { ignore_budget: true } : {}),
         ...(entry.triggers ? { triggers: entry.triggers } : {}),
         ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),

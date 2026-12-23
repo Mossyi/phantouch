@@ -1,5 +1,5 @@
 import { isOtaSupported } from '../core/updater/otaUpdater';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import {
@@ -9,7 +9,8 @@ import {
   markAutoChecked,
   AUTO_UPDATE_RETRY_MS,
 } from '../core/updater/updateStore';
-import { UpdateModal } from './UpdateModal';
+
+const UpdateModal = lazy(() => import('./UpdateModal').then((module) => ({ default: module.UpdateModal })));
 
 /**
  * 全局更新检查器。
@@ -24,6 +25,7 @@ import { UpdateModal } from './UpdateModal';
 export function GlobalUpdateChecker() {
   const checkApk = useUpdateStore((state) => state.checkApk);
   const checkOta = useUpdateStore((state) => state.checkOta);
+  const modalKind = useUpdateStore((state) => state.modalKind);
 
   useEffect(() => {
     // 开发模式交由源码热重载，不触发自动检查，避免频繁请求更新服务。
@@ -98,5 +100,9 @@ export function GlobalUpdateChecker() {
     };
   }, [checkApk, checkOta]);
 
-  return <UpdateModal />;
+  return modalKind ? (
+    <Suspense fallback={null}>
+      <UpdateModal />
+    </Suspense>
+  ) : null;
 }

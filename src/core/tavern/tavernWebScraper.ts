@@ -235,7 +235,7 @@ export const capacitorSafePublicHttpsGet = async (options: {
   headers?: Record<string, string>;
   timeoutMs: number;
   maxBytes: number;
-  responseType: 'text' | 'json' | 'arraybuffer';
+  responseType: 'text' | 'json' | 'arraybuffer' | 'blob';
   requireLengthPreflight?: boolean;
   signal?: AbortSignal;
 }, http: Pick<typeof CapacitorHttp, 'request' | 'get'> = CapacitorHttp): Promise<SafeNativeHttpGetResult> => {
@@ -298,6 +298,43 @@ export const capacitorSafePublicHttpsGet = async (options: {
   throw new Error('重定向次数超过安全上限');
 };
 
+/**
+ * Web 端安全公网 HTTPS fetch：
+ * - 开启 `redirect: 'manual'` 并逐跳校验 3xx `Location`（拒绝 `opaqueredirect` 与内网跳转 SSRF）；
+ * - 强制 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`。
+ */
+export const fetchSafePublicHttpsWeb = async (
+  rawUrl: string,
+  init: Omit<RequestInit, 'redirect'> = {},
+  maxRedirects = 4,
+): Promise<{ response: Response; finalUrl: string }> => {
+  let currentUrl = validateSafePublicHttpsUrl(rawUrl).href;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const response = await fetch(currentUrl, {
+      ...init,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      redirect: 'manual',
+    });
+    if (response.type === 'opaqueredirect') {
+      throw new Error('目标链接发生了不可校验的重定向，已拦截以防内网跳转');
+    }
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      if (!location || hop >= maxRedirects) {
+        throw new Error('重定向缺少可验证地址或超过安全上限');
+      }
+      currentUrl = validateSafePublicHttpsUrl(new URL(location, currentUrl).href).href;
+      continue;
+    }
+    if (response.url) {
+      currentUrl = validateSafePublicHttpsUrl(response.url).href;
+    }
+    return { response, finalUrl: currentUrl };
+  }
+  throw new Error('重定向次数超过安全上限');
+};
+
 export interface FetchedWebPageForDataBank extends ExtractedWebArticle {
   finalUrl: string;
 }
@@ -344,20 +381,15 @@ export const fetchWebPageForDataBank = async (
     }, WEB_SCRAPE_TIMEOUT_MS);
 
     try {
-      const response = await fetch(safeUrl.href, {
+      const { response, finalUrl: resolvedFinalUrl } = await fetchSafePublicHttpsWeb(safeUrl.href, {
         method: 'GET',
         mode: 'cors',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        redirect: 'follow',
         headers: {
           Accept: 'text/html,text/plain,text/markdown,application/xhtml+xml;q=0.9,*/*;q=0.5',
         },
         signal: controller.signal,
       });
-      if (response.url) {
-        finalUrl = validateSafePublicHttpsUrl(response.url).href;
-      }
+      finalUrl = resolvedFinalUrl;
       if (!response.ok) {
         throw new Error(`目标网页返回 HTTP ${response.status}`);
       }

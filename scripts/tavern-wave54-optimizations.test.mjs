@@ -203,7 +203,7 @@ test('Wave 54 #4 & #11: WorldbookRecommender allows __new__ & keeps checkboxes; 
   assert.doesNotMatch(chatSrc, /const \[showPersonaSwitcher, setShowPersonaSwitcher\]/);
   assert.doesNotMatch(chatSrc, /useOverlayBack\(\(\) => setShowMemoryModal\(false\), showMemoryModal\)/);
   assert.match(chatSrc, /useOverlayBack\(\(\) => setShowModelArenaModal\(false\), showModelArenaModal\)/);
-  assert.match(chatSrc, /useOverlayBack\(\(\) => setShowChatTransferModal\(false\), showChatTransferModal\)/);
+  assert.match(auxSrc, /useOverlayBack\(closeTransfer, open\)/);
   assert.match(chatSrc, /useOverlayBack\(\(\) => setShowV3AssetsModal\(false\), showV3AssetsModal\)/);
 });
 

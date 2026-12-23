@@ -10,7 +10,7 @@ import {
   saveTavernGroupChatSettings,
   type TavernGroupChatSettings,
 } from '../../core/tavern/tavernGroupChat';
-import { exportTextFile } from '../../core/ui/exportFile';
+import { exportTextFileWithResult } from '../../core/ui/exportFile';
 import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 
 export type GroupReplyStrategyMode = 'sequential' | 'mention_or_natural' | 'random_one' | 'manual';
@@ -373,29 +373,42 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
                 const file = e.target.files?.[0];
                 e.target.value = '';
                 if (!file) return;
-                const text = await file.text();
-                const parsed = parseGroupSceneTemplateJson(text, availableCards, activeCard.id);
-                if (!parsed) {
-                  onNotice('群聊模板 JSON 格式无效');
+                if (file.size > 1_048_576) {
+                  onNotice('群聊模板文件超过 1 MB 上限，无法导入');
                   return;
                 }
-                updateGroupParticipants(parsed.participantIds);
-                const saved = saveTavernGroupChatSettings(activeCard.id, parsed.settings);
-                setGroupChatSettings(saved);
-                onNotice(
-                  parsed.missingNames.length > 0
-                    ? `已导入群聊模板（匹配 ${parsed.matchedNames.length} 人，未找到：${parsed.missingNames.join('、')}）`
-                    : `已导入群聊模板（${parsed.participantIds.length} 位成员 + 发言策略）`,
-                );
+                try {
+                  const text = await file.text();
+                  const parsed = parseGroupSceneTemplateJson(text, availableCards, activeCard.id);
+                  if (!parsed) {
+                    onNotice('群聊模板 JSON 格式无效');
+                    return;
+                  }
+                  updateGroupParticipants(parsed.participantIds);
+                  const saved = saveTavernGroupChatSettings(activeCard.id, parsed.settings);
+                  setGroupChatSettings(saved);
+                  onNotice(
+                    parsed.missingNames.length > 0
+                      ? `已导入群聊模板（匹配 ${parsed.matchedNames.length} 人，未找到：${parsed.missingNames.join('、')}）`
+                      : `已导入群聊模板（${parsed.participantIds.length} 位成员 + 发言策略）`,
+                  );
+                } catch {
+                  onNotice('群聊模板文件读取失败');
+                }
               }}
             />
             <button
               type="button"
               onClick={async () => {
-                const json = exportGroupSceneTemplateJson(activeCard, groupParticipants, groupChatSettings);
-                const safeName = activeCard.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32) || 'group';
-                await exportTextFile(`group-scene-${safeName}.json`, json, { dialogTitle: '导出群聊场景模板' });
-                onNotice(`已导出「${activeCard.name}」群聊场景模板 JSON`);
+                try {
+                  const json = exportGroupSceneTemplateJson(activeCard, groupParticipants, groupChatSettings);
+                  const safeName = activeCard.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32) || 'group';
+                  const res = await exportTextFileWithResult(`group-scene-${safeName}.json`, json, { dialogTitle: '导出群聊场景模板' });
+                  if (res === 'cancelled') onNotice('已取消导出群聊场景模板');
+                  else onNotice(`已导出「${activeCard.name}」群聊场景模板 JSON`);
+                } catch (err) {
+                  onNotice(err instanceof Error ? `导出失败：${err.message}` : '导出群聊模板失败');
+                }
               }}
               className="flex-1 rounded-xl border border-indigo-200 bg-indigo-50/70 py-1.5 font-bold text-indigo-700 hover:bg-indigo-100"
             >

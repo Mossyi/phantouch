@@ -1,6 +1,7 @@
 import { LLMClient } from '../ai/llmClient';
 import { LLMConfig } from '../../types';
 import { TavernModelConfig } from './tavernTypes';
+import { validateSafePublicHttpsUrl } from './tavernWebScraper';
 
 export const TAVERN_CAPTION_CONFIG_KEY = 'ycy_tavern_caption_config_v1';
 
@@ -114,23 +115,6 @@ export const renderTavernCaptionPrompt = (
  * 将用户上传的图片转为紧凑文本描述，存入消息 `imageCaptions`，
  * 让纯文本聊天模型或超长历史（图片已被剥离节省流量时）依然保留画面记忆。
  */
-const isPrivateOrLocalHostname = (hostname: string): boolean => {
-  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!h) return true;
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
-  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-  }
-  return false;
-};
-
 export const generateTavernImageCaption = async (
   imageDataUrl: string,
   config: LLMConfig,
@@ -151,17 +135,8 @@ export const generateTavernImageCaption = async (
     normalizedImageUrl = `${trimmedUrl.slice(0, commaIdx + 1).toLowerCase()}${b64}`;
   } else {
     try {
-      const parsed = new URL(trimmedUrl);
-      if (
-        parsed.protocol !== 'https:'
-        || parsed.username
-        || parsed.password
-        || isPrivateOrLocalHostname(parsed.hostname)
-        || trimmedUrl.length > 4096
-      ) {
-        return '';
-      }
-      normalizedImageUrl = parsed.toString();
+      if (trimmedUrl.length > 4096) return '';
+      normalizedImageUrl = validateSafePublicHttpsUrl(trimmedUrl).toString();
     } catch {
       return '';
     }

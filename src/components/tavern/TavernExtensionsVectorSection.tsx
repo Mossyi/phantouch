@@ -259,13 +259,20 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
             <span className="text-[10px] font-black text-teal-900">🎛️ 混合检索权重、注入位置与向量缓存</span>
             <button
               type="button"
+              disabled={vectorizing}
               onClick={async () => {
                 const stats = await getTavernVectorCacheStatsAsync();
                 if (!window.confirm(`当前向量缓存共 ${stats.indexedDbEntries} 条（内存热缓存 ${stats.memoryEntries} 条），确定一键清空？`)) return;
                 const ok = await clearAllTavernVectorCacheAsync();
-                flashNotice(ok ? '🧹 已清空全部向量缓存，下次对话将按最新配置重新计算嵌入' : '清空向量缓存失败');
+                if (ok) {
+                  if (isMountedRef.current) setVectorProgress(null);
+                  await refreshVectorStats();
+                }
+                if (isMountedRef.current) {
+                  flashNotice(ok ? '🧹 已清空全部向量缓存，下次对话将按最新配置重新计算嵌入' : '清空向量缓存失败');
+                }
               }}
-              className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50"
+              className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
             >
               🧹 清空向量缓存
             </button>

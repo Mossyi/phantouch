@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { isNonComposingEnter } from '../../utils/ime';
+import { useOverlayBack } from './useOverlayBack';
 import { DelimitedListInput } from './DelimitedListInput';
 import {
   createPortal,
@@ -1823,6 +1824,7 @@ export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = (
   const firstTargetId = targetOptions[0]?.id || '';
   const targetExists = Boolean(targetCard);
   const closeTransfer = () => { if (!busyRef.current) onClose(); };
+  useOverlayBack(closeTransfer, open);
 
   // Parent rerenders create a fresh card array. Only adjust a vanished target, not the floor selection.
   useEffect(() => {
@@ -1890,7 +1892,11 @@ export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = (
                     min={1}
                     max={Math.max(1, messages.length)}
                     value={startFloor}
-                    onChange={(e) => setStartFloor(Math.max(1, Math.min(messages.length, Number(e.target.value) || 1)))}
+                    onChange={(e) => {
+                      const nextStart = Math.max(1, Math.min(messages.length, Number(e.target.value) || 1));
+                      setStartFloor(nextStart);
+                      setEndFloor((prev) => Math.max(prev, nextStart));
+                    }}
                     className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
                   />
                 </label>

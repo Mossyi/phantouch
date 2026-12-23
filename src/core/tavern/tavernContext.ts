@@ -111,13 +111,18 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   const promptTokens = Number.isFinite(input.estimatedSystemPromptTokens)
     ? Math.max(0, Math.round(input.estimatedSystemPromptTokens!)) : estimateTavernTokenCount(input.systemPrompt);
   const validMessages = Array.isArray(input.messages) ? input.messages.filter(isContextMessageEligible) : [];
-  // 按非 system 对话消息计 historyMessages，同时收集超出滑窗但被用户“钉入上下文 (pinnedToContext)”的关键旧楼层
+  const isAuthorNoteMessage = (msg: { id?: unknown }): boolean =>
+    String(msg?.id || '').startsWith('author_note_');
+  const isPrioritizedInjectionMessage = (msg: T): boolean =>
+    msg.role === 'system' || isAuthorNoteMessage(msg as { id?: unknown });
+
+  // 按非 system/作者注释 对话消息计 historyMessages，同时收集超出滑窗但被用户“钉入上下文 (pinnedToContext)”的关键旧楼层
   const source: T[] = [];
   const olderPinned: T[] = [];
   let convCount = 0;
   for (let i = validMessages.length - 1; i >= 0; i -= 1) {
     const msg = validMessages[i];
-    if (msg.role === 'system') {
+    if (isPrioritizedInjectionMessage(msg)) {
       if (convCount < generation.historyMessages) source.push(msg);
       else if (msg.pinnedToContext && olderPinned.length < 12) olderPinned.push(msg);
       continue;
@@ -141,7 +146,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
 
   let latestConversationIndex = -1;
   for (let index = source.length - 1; index >= 0; index -= 1) {
-    if (source[index].role !== 'system' && !String((source[index] as { id?: unknown }).id || '').startsWith('author_note_')) {
+    if (!isPrioritizedInjectionMessage(source[index])) {
       latestConversationIndex = index;
       break;
     }
@@ -194,13 +199,13 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   const latestMessageReserve = Math.max(0, Math.min(desiredLatestReserve, remainingHistoryTokens));
   remainingHistoryTokens -= latestMessageReserve;
   for (let index = source.length - 1; index >= 0; index -= 1) {
-    if (source[index].role === 'system') includeMessage(index, true);
+    if (isPrioritizedInjectionMessage(source[index])) includeMessage(index, true);
   }
   remainingHistoryTokens += latestMessageReserve;
   if (latestConversationIndex >= 0) includeMessage(latestConversationIndex, true);
   // 在最新消息之后，优先选择预算内的显式钉选楼层。
   for (let index = 0; index < source.length; index += 1) {
-    if (index === latestConversationIndex || source[index].role === 'system') continue;
+    if (index === latestConversationIndex || isPrioritizedInjectionMessage(source[index])) continue;
     if (source[index].pinnedToContext === true) {
       includeMessage(index, false);
     }
@@ -208,7 +213,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   // 严格从最新楼层连续向前装填（对齐 SillyTavern）：遇到首条超出剩余预算的历史消息立即停止，
   // 杜绝跳过长消息却塞入更早短消息导致的“时间线中间断片空洞”。
   for (let index = source.length - 1; index >= 0; index -= 1) {
-    if (source[index].role === 'system' || index === latestConversationIndex || selected.has(index)) continue;
+    if (isPrioritizedInjectionMessage(source[index]) || index === latestConversationIndex || selected.has(index)) continue;
     includeMessage(index, false);
     if (!selected.has(index)) break;
   }

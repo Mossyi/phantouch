@@ -2,8 +2,8 @@
  * 训练日程的地点插画：用户配置的生图模型画出来，压缩后存在 IndexedDB（localStorage 放不下图片）。
  * 键为「角色卡 id::地点 id」，结束训练时整卡清空。
  */
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { isPrivateNetworkHost, parseApiBaseUrl } from '../apiBaseUrl';
+import { Capacitor } from '@capacitor/core';
+import { capacitorSafePublicHttpsGet, fetchSafePublicHttpsWeb, validateSafePublicHttpsUrl } from './tavernWebScraper';
 import { RPG_PERIOD_LABELS, type RpgLocation } from './tavernRpg';
 
 const SAFE_RASTER_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
@@ -12,13 +12,8 @@ const MAX_RPG_ART_BYTES = 10_000_000;
 const RPG_ART_FETCH_TIMEOUT_MS = 15_000;
 
 const parseSafePublicImageUrl = (rawUrl: string): string | null => {
-  const parsed = parseApiBaseUrl(rawUrl);
-  if (!parsed) return null;
   try {
-    const url = new URL(parsed);
-    if (url.protocol !== 'https:') return null;
-    if (isPrivateNetworkHost(url.hostname)) return null;
-    return url.toString();
+    return validateSafePublicHttpsUrl(rawUrl).toString();
   } catch {
     return null;
   }
@@ -115,9 +110,7 @@ export const fetchImageAsDataUrl = async (url: string): Promise<string> => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), RPG_ART_FETCH_TIMEOUT_MS);
   try {
-    const response = await fetch(safeUrl, {
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
+    const { response } = await fetchSafePublicHttpsWeb(safeUrl, {
       signal: controller.signal,
     });
     if (response.ok) {
@@ -138,13 +131,13 @@ export const fetchImageAsDataUrl = async (url: string): Promise<string> => {
   }
   if (Capacitor.isNativePlatform()) {
     try {
-      const response = await CapacitorHttp.get({
+      const response = await capacitorSafePublicHttpsGet({
         url: safeUrl,
         responseType: 'blob',
-        connectTimeout: RPG_ART_FETCH_TIMEOUT_MS,
-        readTimeout: RPG_ART_FETCH_TIMEOUT_MS,
+        timeoutMs: RPG_ART_FETCH_TIMEOUT_MS,
+        maxBytes: MAX_RPG_ART_BYTES,
       });
-      const contentType = String(response.headers?.['Content-Type'] ?? response.headers?.['content-type'] ?? 'image/png')
+      const contentType = String(response.headers?.['content-type'] ?? 'image/png')
         .split(';')[0]
         .trim()
         .toLowerCase();

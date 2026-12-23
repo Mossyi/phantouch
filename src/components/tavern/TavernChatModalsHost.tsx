@@ -52,9 +52,6 @@ const TavernMemoryModal = lazy(() =>
 const TavernGroupChatModal = lazy(() =>
   import('./TavernGroupChatModal').then((m) => ({ default: m.TavernGroupChatModal })),
 );
-const StExtensionRuntimeHost = lazy(() =>
-  import('./StExtensionRuntimeHost').then((m) => ({ default: m.StExtensionRuntimeHost })),
-);
 const TavernVnStage = lazy(() => import('./TavernVnStage').then((m) => ({ default: m.TavernVnStage })));
 const TavernBranchTreeModal = lazy(() => import('./TavernBranchTreeModal').then((m) => ({ default: m.TavernBranchTreeModal })));
 const TavernVariablesModal = lazy(() => import('./TavernVariablesModal').then((m) => ({ default: m.TavernVariablesModal })));
@@ -640,22 +637,6 @@ export const TavernChatModalsHost: React.FC<{ ctx: Record<string, any> }> = ({ c
           />
         </LazyOverlayBoundary>
       )}
-
-      <React.Suspense fallback={null}>
-        <StExtensionRuntimeHost
-          cardId={activeCard.id}
-          sessionKey={sandboxSessionKey}
-          isSessionCurrent={() => activeCardIdRef.current === activeCard.id && (branchLibraryRef.current?.activeSessionId || 'main') === sandboxBranchId}
-          charName={activeCard.name}
-          userName={store.getTavernModelConfig().userName || '旅人'}
-          messages={messages}
-          variables={chatVariables}
-          isGenerating={isLoading || Boolean(regeneratingMessageId) || Boolean(continuingMessageId)}
-          onUpdateVariables={updateChatVariables}
-          onTriggerSlash={handleSandboxTriggerSlash}
-          onNotice={showFeatureNotice}
-        />
-      </React.Suspense>
 
       {showBranchTree && (
         <LazyOverlayBoundary>

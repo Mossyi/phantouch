@@ -687,7 +687,7 @@ import { TAVERN_SYNC_MUTATION_EVENT } from '../../core/tavern/tavernSyncEvents';
 import { readLargeTavernValue, TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { TAVERN_QUICK_REPLIES_STORAGE_KEY } from '../../core/tavern/tavernQuickReplies';
 import { TAVERN_REGEX_PRESETS_EVENT, TAVERN_ST_REGEX_STORAGE_KEY } from '../../core/tavern/tavernRegexScripts';
-import { setCardActiveCostume } from '../../core/tavern/tavernCostumes';
+import { getCardCostumeState, setCardActiveCostume, TAVERN_COSTUMES_CHANGED_EVENT } from '../../core/tavern/tavernCostumes';
 import { loadTavernSttConfig, processTavernSpeechTranscript } from '../../core/tavern/tavernSpeechCommands';
 import { matchTavernHotkeyAction } from '../../core/tavern/tavernHotkeys';
 import { evaluateTavernReplyQuality } from '../../core/tavern/tavernQualityGuard';
@@ -698,6 +698,7 @@ const exportTavernChatAsHtml = async (
 ): Promise<string> => (await import('../../core/tavern/tavernHtmlExporter')).exportTavernChatAsHtml(input);
 // Wave 56: tavern-sync-ext & tavern-workshop 按需动态加载（零启动开销、零未用模块同步解析）
 const ST_EXT_LAZY_KEY = 'ycy_tavern_st_extensions_v1';
+const ST_EXT_CHANGED_EVENT = 'ycy:tavern-st-extensions-changed';
 const TAVERN_MCP_LAZY_KEY = 'ycy_tavern_mcp_servers_v1';
 const TAVERN_VECTOR_LAZY_KEY = 'ycy_tavern_vector_config_v1';
 const TAVERN_DATA_BANK_LAZY_KEY = 'ycy_tavern_data_bank_v1';
@@ -732,6 +733,38 @@ const hasNonEmptyTavernExtStorage = (key: string): boolean => {
   } catch {
     return false;
   }
+};
+
+const hasEnabledStExtensionStorage = (): boolean => {
+  try {
+    const raw = readLargeTavernValue(ST_EXT_LAZY_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.some(
+      (item) => Boolean(item && typeof item === 'object' && (item as { enabled?: unknown }).enabled !== false),
+    );
+  } catch {
+    return false;
+  }
+};
+
+const resolveAuthorNoteDepthMerge = (
+  noteState: TavernAuthorNoteState,
+  cardDepthPrompt?: string,
+  history?: ReadonlyArray<{ role?: string }>,
+): { effectiveAuthorNote: TavernAuthorNoteState; suppressPrimaryCardDepthPrompt: boolean } => {
+  const composed = typeof composeAuthorNoteWithCardDepthPrompt === 'function'
+    ? composeAuthorNoteWithCardDepthPrompt(noteState, cardDepthPrompt)
+    : { mergedNote: noteState.note, replaceCardDepthPrompt: false };
+  const isInChatNote = noteState.position !== 'before_scenario' && noteState.position !== 'after_scenario';
+  const freq = Math.max(1, Number(noteState.frequency) || 1);
+  const userTurns = history ? history.filter((m) => m.role === 'user').length : 1;
+  const triggersThisTurn = !history || (userTurns > 0 && userTurns % freq === 0);
+  const suppressPrimaryCardDepthPrompt = isInChatNote && composed.replaceCardDepthPrompt && triggersThisTurn;
+  const effectiveAuthorNote = isInChatNote && composed.replaceCardDepthPrompt
+    ? { ...noteState, note: composed.mergedNote }
+    : noteState;
+  return { effectiveAuthorNote, suppressPrimaryCardDepthPrompt };
 };
 
 const hasAnyPersistedWorkshopKey = (): boolean => {
@@ -1215,6 +1248,7 @@ const withTavernProfileGeneration = (
 });
 
 const TavernChatModalsHost = lazy(() => import('./TavernChatModalsHost').then((m) => ({ default: m.TavernChatModalsHost })));
+const StExtensionRuntimeHost = lazy(() => import('./StExtensionRuntimeHost').then((m) => ({ default: m.StExtensionRuntimeHost })));
 export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true, onOpenCardWriter, onSelectCard }) => {
   // Wave 54: 切离对谈子页签时隐藏的浮层不抢占安卓返回键/Esc
   const useOverlayBack = (close: () => void, enabled = true) => useRootOverlayBack(close, isActiveTab && enabled);
@@ -2107,7 +2141,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   const [syncingTracker, setSyncingTracker] = useState(false);
   const [dynamicAudioEnabled, setDynamicAudioEnabled] = useState<boolean>(() => isDynamicSceneAudioEnabled());
 
-  const anyWorkshopUiOpen = showCharacterStatsModal
+  const anyWorkshopModalOpen = showCharacterStatsModal
     || showGroupRelationsModal
     || showWorldClockModal
     || showPlotOracleModal
@@ -2125,8 +2159,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     || showContractsLedgerModal
     || showPsychProfileModal
     || showMilestonesModal
-    || showOutputBlueprintModal
-    || showDirectiveBar;
+    || showOutputBlueprintModal;
+  const anyWorkshopUiOpen = anyWorkshopModalOpen || showDirectiveBar;
 
   // Wave 56: 仅当卡片实际持久化过工坊键或打开任意工坊面板时才动态加载 tavern-workshop 并水合状态
   const hydratedWorkshopCardRef = useRef<string | null>(null);
@@ -2194,30 +2228,38 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     return () => { cancelled = true; };
   }, [activeCard.id, anyWorkshopUiOpen, workshopRuntime]);
 
-  // Wave 56: 仅在存在 ST 扩展配置时预热 stExtensionHost 模块（避免同步入口拉入 tavern-sync-ext）
+  // Wave 56/66: 仅在存在已启用的 ST 扩展时常驻挂载 StExtensionRuntimeHost 并预热 stExtensionHost 模块
+  const [hasEnabledStExtensions, setHasEnabledStExtensions] = useState<boolean>(hasEnabledStExtensionStorage);
   useEffect(() => {
     const maybeWarmStExt = () => {
+      setHasEnabledStExtensions(hasEnabledStExtensionStorage());
       if (!stExtensionHostModCache && hasNonEmptyTavernExtStorage(ST_EXT_LAZY_KEY)) {
         void loadStExtensionHostMod().catch(() => {});
       }
     };
     maybeWarmStExt();
+    window.addEventListener(ST_EXT_CHANGED_EVENT, maybeWarmStExt);
     window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, maybeWarmStExt);
     window.addEventListener('storage', maybeWarmStExt);
     return () => {
+      window.removeEventListener(ST_EXT_CHANGED_EVENT, maybeWarmStExt);
       window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, maybeWarmStExt);
       window.removeEventListener('storage', maybeWarmStExt);
     };
   }, []);
   const [extensionMasterPaused, setExtensionMasterPaused] = useState<boolean>(() => loadTavernExtensionMasterState().paused);
+  const [costumeVersion, setCostumeVersion] = useState(0);
   const groupTemplateImportRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const syncMaster = () => setExtensionMasterPaused(loadTavernExtensionMasterState().paused);
+    const syncCostume = () => setCostumeVersion((v) => v + 1);
     window.addEventListener(TAVERN_EXTENSION_MASTER_CHANGED_EVENT, syncMaster);
+    window.addEventListener(TAVERN_COSTUMES_CHANGED_EVENT, syncCostume);
     window.addEventListener('storage', syncMaster);
     return () => {
       window.removeEventListener(TAVERN_EXTENSION_MASTER_CHANGED_EVENT, syncMaster);
+      window.removeEventListener(TAVERN_COSTUMES_CHANGED_EVENT, syncCostume);
       window.removeEventListener('storage', syncMaster);
     };
   }, []);
@@ -3267,7 +3309,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   useOverlayBack(() => setShowMilestonesModal(false), showMilestonesModal);
   useOverlayBack(() => setShowOutputBlueprintModal(false), showOutputBlueprintModal);
   useOverlayBack(() => setShowModelArenaModal(false), showModelArenaModal);
-  useOverlayBack(() => setShowChatTransferModal(false), showChatTransferModal);
   useOverlayBack(() => setShowV3AssetsModal(false), showV3AssetsModal);
   const [groupParticipantIds, setGroupParticipantIds] = useState<string[]>(() => store.getGroupScene(activeCard.id).participantIds);
   const [suggestionPanel, setSuggestionPanel] = useState<{
@@ -3545,11 +3586,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       };
     }
     const contextEstimateUser = store.getTavernModelConfig().userName;
+    const contextEstimateAuthorMerge = resolveAuthorNoteDepthMerge(authorNoteState, activeCard.depthPrompt?.prompt, messages);
     const contextEstimateWb = TavernCardParser.resolveCombinedWorldbookInjection(
       activeCard,
       loadTavernWorldbooksReadonly() as TavernWorldbook[],
       messages,
       { user: contextEstimateUser },
+      { suppressPrimaryCardDepthPrompt: contextEstimateAuthorMerge.suppressPrimaryCardDepthPrompt },
     );
     const contextEstimateBasePrompt = [
       isTavernPromptSectionEnabled(generationConfig, 'worldbook') && contextEstimateWb.beforeCharContext
@@ -3573,7 +3616,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     );
     const contextEstimateHistory = injectTavernAuthorNote(
       messages,
-      authorNoteState,
+      contextEstimateAuthorMerge.effectiveAuthorNote,
       generationConfig.historyMessages,
     ) as ChatMsg[];
     const jbEstimateModel = store.getTavernModelConfig().provider === 'system'
@@ -4890,7 +4933,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const composedNote = typeof composeAuthorNoteWithCardDepthPrompt === 'function'
       ? composeAuthorNoteWithCardDepthPrompt(authorNoteState, activeCard.depthPrompt?.prompt)
       : { mergedNote: authorNoteState.note, replaceCardDepthPrompt: false };
-    const effectiveAuthorNote = composedNote.mergedNote && composedNote.mergedNote !== authorNoteState.note
+    const isInChatNote = authorNoteState.position !== 'before_scenario' && authorNoteState.position !== 'after_scenario';
+    const effectiveAuthorNote = isInChatNote && composedNote.replaceCardDepthPrompt
       ? { ...authorNoteState, note: composedNote.mergedNote }
       : authorNoteState;
     const historyWithAuthorNote = injectTavernAuthorNote(
@@ -4986,6 +5030,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       effectiveMacroCtx,
       {
         wiFormat: activeScenePresetFormats.wiFormat,
+        suppressPrimaryCardDepthPrompt: resolveAuthorNoteDepthMerge(authorNoteState, speaker.depthPrompt?.prompt, scanMessages).suppressPrimaryCardDepthPrompt,
         ...(activeParticipants.length > 1 ? { participantCards: activeParticipants } : {}),
       },
     );
@@ -5067,6 +5112,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           effectiveMacroCtx,
           {
             wiFormat: activeScenePresetFormats.wiFormat,
+            suppressPrimaryCardDepthPrompt: resolveAuthorNoteDepthMerge(authorNoteState, speaker.depthPrompt?.prompt, history).suppressPrimaryCardDepthPrompt,
             ...(activeParticipants.length > 1 ? { participantCards: activeParticipants } : {}),
           },
         ))
@@ -5151,17 +5197,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const previewMessages = contextText ? [...messages, { role: 'user' as const, content: contextText }] : messages;
     const currentGen = resolveCardGenerationConfig(store.getGenerationConfig(), memoryState);
     const allowDeviceTime = currentGen.allowAiReadDeviceTime === true;
+    const debugAuthorMerge = resolveAuthorNoteDepthMerge(authorNoteState, activeCard.depthPrompt?.prompt, previewMessages);
     const combinedWb = TavernCardParser.resolveCombinedWorldbookInjection(
       activeCard,
       loadTavernWorldbooksReadonly() as TavernWorldbook[],
       previewMessages,
       { user: userName, allowDeviceTime },
+      { suppressPrimaryCardDepthPrompt: debugAuthorMerge.suppressPrimaryCardDepthPrompt },
     );
     const diaryContext = DiaryCapsuleEngine.getInstance().getDiaryContext(activeCard.name);
     const notePreviewHistory: ChatMsg[] = contextText
       ? [...messages, { id: 'author_note_preview', role: 'user', content: contextText }]
       : messages;
-    const authorNoteContext = buildTavernAuthorNoteContext(authorNoteState, notePreviewHistory);
+    const authorNoteContext = buildTavernAuthorNoteContext(debugAuthorMerge.effectiveAuthorNote, notePreviewHistory);
     const previewBasePrompt = [
       isTavernPromptSectionEnabled(currentGen, 'worldbook') && combinedWb.beforeCharContext
         ? `【前置世界书预览】\n${combinedWb.beforeCharContext}`
@@ -6138,6 +6186,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         worldInfoRegexScripts: currentStRegex,
         wiFormat: ecoPresetFormats.wiFormat,
         wiFormatWrapAll: ecoGen.worldbookWiFormatWrapAll === true,
+        suppressPrimaryCardDepthPrompt: resolveAuthorNoteDepthMerge(authorNoteState, speaker.depthPrompt?.prompt, visibleHistory).suppressPrimaryCardDepthPrompt,
         scanData: {
           trigger: generationTrigger,
           personaName: ecoPrimaryPersona?.name || userName,
@@ -8506,8 +8555,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       let cleaned = sanitizeTavernVisibleContent(stripThinkingArtifacts(raw, false), false)
         .replace(new RegExp(`^(?:${userName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|玩家|你)\\s*[:：]\\s*`, 'i'), '')
         .trim();
-      if (expandedImpPrefill && cleaned && !cleaned.startsWith(expandedImpPrefill)) {
-        cleaned = `${expandedImpPrefill}${cleaned}`;
+      if (combinedImpPrefill && cleaned && !cleaned.startsWith(combinedImpPrefill)) {
+        cleaned = `${combinedImpPrefill}${cleaned}`;
       }
       if (cleaned) {
         setInput(cleaned);
@@ -9386,6 +9435,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 ? { vectorThreshold: wiVectorCfg.worldInfoMinScore }
                 : {}),
               worldInfoRegexScripts: currentStRegexScripts,
+              suppressPrimaryCardDepthPrompt: resolveAuthorNoteDepthMerge(authorNoteState, activeCard.depthPrompt?.prompt, visibleMessagesForScan).suppressPrimaryCardDepthPrompt,
               scanData: { trigger: scanTrigger, ...mainPersonaScanData },
             },
           )
@@ -9642,6 +9692,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 contextWindowTokens: currentGenerationConfig.contextWindowTokens,
                 globalTokenCap: currentGenerationConfig.worldbookGlobalTokenCap,
                 worldInfoRegexScripts: currentStRegexScripts,
+                suppressPrimaryCardDepthPrompt: true,
               },
             );
             if (wiExtra.beforeCharContext) {
@@ -13627,6 +13678,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                     msg={msg}
                   isUser={isUser}
                   messageSpeaker={messageSpeaker}
+                  activeCostumeKey={costumeVersion >= 0 ? (getCardCostumeState(messageSpeaker.id).activeCostume || '') : ''}
                   isGroupScene={isGroupScene}
                   isLocated={locatedMessage === msg.id}
                   fontSize={generationConfig.chatFontSize || chatDisplayConfig.tavernFontSize}
@@ -15182,7 +15234,25 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         </div>, document.body,
       )}
 
-      {Boolean(viewingFlashImage || showArchives || showBranchTree || showJailbreakModal || showVariablesModal || showPromptInspector || showAuthorNoteModal || showMemoryModal || showGroupModal || showCardExtractionModal || assistantMessageMenu || editingMessage || previewModalImage || showAssemblyModal || bulkSelectMode || statsBackupModal.open || showGroupStrategyModal || showCreatorNotesModal || showTokenCounter || showCardThemeModal || showImagineModal || showDataMaid || logprobsModalTokens || showGalleryModal || showHardwareDiagModal || showHotkeyHelpModal || showNotepadModal || insertMsgTarget || guidedRegenTarget || showWallpaperModal || showMacroBrowserModal || showSlashBrowserModal || showRecentChatsModal || showObjectivesModal || showGlobalSearchModal || showTrackerModal || showTimelineModal || showWorldbookRecommender || showQuickPersonaModal || showSlopInspectorModal || rewriteTargetMessage || showNovelReaderModal || showChapterCollapseModal || showCharacterBioModal || showDiceTrayModal || quoteCardTarget || showCharacterStatsModal || showGroupRelationsModal || showPhraseSnippetsModal || showStoryChoicesModal || showWritingAnalyticsModal || workshopRuntime || showCommandPalette || showMemoryBookModal || showQuickSampler || showInjectionsModal || showVnStage || slashDialog || captionRefineModal || showModelArenaModal || showChatTransferModal || showV3AssetsModal) && (
+      {hasEnabledStExtensions && (
+        <React.Suspense fallback={null}>
+          <StExtensionRuntimeHost
+            cardId={activeCard.id}
+            sessionKey={sandboxSessionKey}
+            isSessionCurrent={() => activeCardIdRef.current === activeCard.id && (branchLibraryRef.current?.activeSessionId || 'main') === sandboxBranchId}
+            charName={activeCard.name}
+            userName={store.getTavernModelConfig().userName || '旅人'}
+            messages={messages}
+            variables={chatVariables}
+            isGenerating={isLoading || Boolean(regeneratingMessageId) || Boolean(continuingMessageId)}
+            onUpdateVariables={updateChatVariables}
+            onTriggerSlash={handleSandboxTriggerSlash}
+            onNotice={showFeatureNotice}
+          />
+        </React.Suspense>
+      )}
+
+      {Boolean(viewingFlashImage || showArchives || showBranchTree || showJailbreakModal || showVariablesModal || showPromptInspector || showAuthorNoteModal || showMemoryModal || showGroupModal || showCardExtractionModal || assistantMessageMenu || editingMessage || previewModalImage || showAssemblyModal || bulkSelectMode || statsBackupModal.open || showGroupStrategyModal || showCreatorNotesModal || showTokenCounter || showCardThemeModal || showImagineModal || showDataMaid || logprobsModalTokens || showGalleryModal || showHardwareDiagModal || showHotkeyHelpModal || showNotepadModal || insertMsgTarget || guidedRegenTarget || showWallpaperModal || showMacroBrowserModal || showSlashBrowserModal || showRecentChatsModal || showObjectivesModal || showGlobalSearchModal || showTrackerModal || showTimelineModal || showWorldbookRecommender || showQuickPersonaModal || showSlopInspectorModal || rewriteTargetMessage || showNovelReaderModal || showChapterCollapseModal || showCharacterBioModal || showDiceTrayModal || quoteCardTarget || showCharacterStatsModal || showGroupRelationsModal || showPhraseSnippetsModal || showStoryChoicesModal || showWritingAnalyticsModal || (workshopRuntime && anyWorkshopModalOpen) || showCommandPalette || showMemoryBookModal || showQuickSampler || showInjectionsModal || showVnStage || slashDialog || captionRefineModal || showModelArenaModal || showChatTransferModal || showV3AssetsModal || swipeGridMessageId || swipeCompareMessageId) && (
         <React.Suspense fallback={null}>
           <TavernChatModalsHost
             ctx={{

@@ -16,6 +16,7 @@
 import { Capacitor } from '@capacitor/core';
 import {
   capacitorSafePublicHttpsGet,
+  fetchSafePublicHttpsWeb,
   readResponseUtf8WithCap,
   validateSafePublicHttpsUrl,
 } from './tavernWebScraper';
@@ -211,16 +212,12 @@ export const fetchMediaWikiArticlesBatch = async (
     }, WIKI_FETCH_TIMEOUT_MS);
 
     try {
-      const response = await fetch(queryUrl, {
+      const { response } = await fetchSafePublicHttpsWeb(queryUrl, {
         method: 'GET',
         mode: 'cors',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        redirect: 'follow',
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });
-      if (response.url) validateSafePublicHttpsUrl(response.url);
       if (!response.ok) throw new Error(`百科接口返回 HTTP ${response.status}`);
       const text = await readResponseUtf8WithCap(response, MAX_WIKI_RESPONSE_BYTES);
       try {

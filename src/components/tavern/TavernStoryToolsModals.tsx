@@ -1356,7 +1356,7 @@ export const TavernPhraseSnippetsModal: React.FC<TavernPhraseSnippetsModalProps>
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-2xl"
+        className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-amber-100 bg-amber-50/70 px-4 py-3">
@@ -1369,16 +1369,16 @@ export const TavernPhraseSnippetsModal: React.FC<TavernPhraseSnippetsModalProps>
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+        <div className="flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3" data-allow-scroll="true">
           <div className="space-y-1.5 rounded-2xl border border-amber-100 bg-amber-50/40 p-2.5 text-[10px]">
-            <div className="flex gap-1.5">
+            <div className="flex flex-col gap-1.5 sm:flex-row">
               <input
                 type="text"
                 maxLength={28}
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
                 placeholder="短语名称（如：冷笑反问）"
-                className="w-36 rounded-xl border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-bold outline-none"
+                className="w-full sm:w-36 rounded-xl border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-bold outline-none"
               />
               <input
                 type="text"
@@ -1426,6 +1426,7 @@ export const TavernPhraseSnippetsModal: React.FC<TavernPhraseSnippetsModalProps>
                     type="button"
                     aria-label={`删除短语 ${sn.label}`}
                     onClick={() => {
+                      if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`确定删除自定义短语「${sn.label}」吗？`)) return;
                       deleteCustomPhraseSnippet(sn.id);
                       setVersion((v) => v + 1);
                     }}

@@ -651,3 +651,16 @@ html[data-theme="neon"] [class*="border-cyan-"] {
 html[data-theme="neon"] .tavern-branch-banner,
 html[data-theme="neon"] .tavern-translation { background: var(--surface-strong); color: var(--ink); }
 html[data-theme="neon"] .tavern-translation .text-sky-700 { color: var(--info); }
+
+/* Wave 66: 午夜霓虹暗色主题补齐 600 级冷色/琥珀文字与 200 级浅底对比度 */
+html[data-theme="neon"] .text-indigo-600 { color: #a5b4fc !important; }
+html[data-theme="neon"] .text-cyan-600 { color: #67e8f9 !important; }
+html[data-theme="neon"] .text-violet-600 { color: #c4b5fd !important; }
+html[data-theme="neon"] .text-purple-600 { color: #d8b4fe !important; }
+html[data-theme="neon"] .text-amber-600 { color: #fcd34d !important; }
+html[data-theme="neon"] .text-sky-600 { color: #7dd3fc !important; }
+html[data-theme="neon"] .text-teal-600 { color: #5eead4 !important; }
+html[data-theme="neon"] .text-blue-600 { color: #93c5fd !important; }
+html[data-theme="neon"] .bg-pink-200 { background: rgba(244, 114, 182, 0.22) !important; }
+html[data-theme="neon"] .bg-indigo-200 { background: rgba(129, 140, 248, 0.22) !important; }
+html[data-theme="neon"] .bg-sky-200 { background: rgba(56, 189, 248, 0.22) !important; }

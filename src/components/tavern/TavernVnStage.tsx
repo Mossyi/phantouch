@@ -181,6 +181,8 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
 
   useOverlayBack(() => {
     if (showBacklog) setShowBacklog(false);
+    else if (showSpriteControls) setShowSpriteControls(false);
+    else if (hideHud) setHideHud(false);
     else onClose();
   }, open);
 
@@ -476,8 +478,8 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
                 isSpeaking
                   ? 'z-20 scale-105 opacity-100 translate-y-0 brightness-105'
                   : isMuted
-                    ? 'z-0 scale-85 opacity-35 translate-y-3 grayscale-[40%]'
-                    : 'z-10 scale-92 opacity-70 translate-y-2 brightness-75'
+                    ? 'z-0 scale-[0.85] opacity-35 translate-y-3 grayscale-[40%]'
+                    : 'z-10 scale-[0.92] opacity-70 translate-y-2 brightness-75'
               }`}
             >
               {portrait ? (
@@ -631,7 +633,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
               </div>
             </div>
 
-            <div className="min-h-[4.25rem] max-h-36 overflow-y-auto text-[13.5px] leading-relaxed text-neutral-100 whitespace-pre-wrap select-text sm:text-[14.5px]">
+            <div data-allow-scroll="true" className="min-h-[4.25rem] max-h-36 overflow-y-auto text-[13.5px] leading-relaxed text-neutral-100 whitespace-pre-wrap select-text sm:text-[14.5px]">
               {isLoading && !streamingReply.trim() ? '正在构思下一段剧情……' : currentParagraph}
             </div>
           </div>
@@ -696,7 +698,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 space-y-2.5 overflow-y-auto p-4 text-xs">
+            <div data-allow-scroll="true" className="flex-1 space-y-2.5 overflow-y-auto p-4 text-xs">
               {visibleMessages.slice(-40).map((msg) => {
                 const speakerName = msg.role === 'user'
                   ? userName

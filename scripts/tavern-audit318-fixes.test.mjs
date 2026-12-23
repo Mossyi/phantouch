@@ -8,7 +8,7 @@ const modules={data:'tavernData',backups:'tavernChatBackups',branches:'tavernBra
 const {outputFiles:[out]}=buildSync({stdin:{contents:Object.entries(modules).map(([k,v])=>'export * as '+k+' from "./src/core/tavern/'+v+'.ts";').join('\n'),resolveDir:process.cwd(),loader:'ts'},platform:'node',bundle:true,format:'cjs',write:false,logLevel:'error'});
 const m={exports:{}};new Function('require','module','exports',out.text)(requireHere,m,m.exports);
 const {data,backups,branches,translator,sanitizer,snapshots,jb,swipe,jsonl,db,memory}=m.exports;
-const chat=(fs.readFileSync('src/components/tavern/TavernChatTab.tsx','utf8') + '\n' + fs.readFileSync('src/components/tavern/tavernSlashExecutor.ts','utf8')), api=(fs.readFileSync('src/components/tavern/TavernApiTab.tsx','utf8') + '\n' + fs.readFileSync('src/components/tavern/TavernApiGenerationSection.tsx','utf8')), dbUi=fs.readFileSync('src/components/tavern/TavernDataBankPanel.tsx','utf8');
+const chat=(fs.readFileSync('src/components/tavern/TavernChatTab.tsx','utf8') + '\n' + fs.readFileSync('src/components/tavern/tavernSlashExecutor.ts','utf8')), api=((fs.readFileSync('src/components/tavern/TavernApiTab.tsx','utf8') + '\n' + fs.readFileSync('src/components/tavern/TavernApiGenerationSection.tsx','utf8')) + '\n' + fs.readFileSync('src/components/tavern/TavernApiGenAdvancedPanels.tsx','utf8')), dbUi=fs.readFileSync('src/components/tavern/TavernDataBankPanel.tsx','utf8');
 const trans=(code)=>ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
 const AsyncFn=Object.getPrototypeOf(async function(){}).constructor;
 const run=(code,env,useAsync=false)=>new (useAsync?AsyncFn:Function)(...Object.keys(env),trans(code))(...Object.values(env));

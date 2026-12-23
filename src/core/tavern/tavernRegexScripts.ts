@@ -536,16 +536,54 @@ export const applyStRegexScripts = (
         }
         return out;
       };
-      // 先保护 replaceString 中的 {{match}} 与正则反向引用（$1/$&/$<name>/$$），再单遍完整展开嵌套/条件宏，
-      // 并将宏展开结果中可能出现的 `$` 转义为 `$$`，防止宏值含 `$10`/`$&`/`{{match}}` 被二次误解析。
+      // 先判断 replaceString 中是否存在包裹 {{match}} 或反向引用的宏（如 {{lower::{{match}}}} / {{upper::$1}}）：
+      // 若存在则逐次匹配先代换捕获组（并将捕获文本中的 `{{`/`}}` 屏蔽为无字母 PUA 字符防活宏注入）再展开宏，
+      // 彻底杜绝 PUA 哨兵泄露；普通模板保持单次预展开以维持高性能。
+      const hasMacroWrappingMatchRef = (tpl: string): boolean => {
+        if (!tpl.includes('{{')) return false;
+        let i = 0;
+        while (i < tpl.length) {
+          const open = tpl.indexOf('{{', i);
+          if (open < 0) break;
+          let depth = 0;
+          let j = open;
+          let close = -1;
+          while (j < tpl.length) {
+            if (tpl[j] === '{' && tpl[j + 1] === '{') {
+              depth += 1;
+              j += 2;
+              continue;
+            }
+            if (tpl[j] === '}' && tpl[j + 1] === '}') {
+              depth -= 1;
+              if (depth === 0) {
+                close = j;
+                break;
+              }
+              j += 2;
+              continue;
+            }
+            j += 1;
+          }
+          if (close < 0) break;
+          const inner = tpl.slice(open + 2, close);
+          i = close + 2;
+          if (/^match$/i.test(inner.trim())) continue;
+          if (/\{\{match\}\}|\$<[^>]+>|\$\d{1,2}|\$&/i.test(inner)) return true;
+        }
+        return false;
+      };
+      let macroContext: TavernMacroContext | undefined;
+      let expandMacrosPerMatch = false;
       const expandedMacroSlots: string[] = [];
       let templateForMatch = script.replaceString;
       let prepared = false;
       const prepareReplacement = () => {
         if (prepared) return;
         prepared = true;
-        const macroContext = readOnlyRegexMacros(options.macroContext);
-        if (!macroContext || !templateForMatch.includes('{{')) return;
+        macroContext = readOnlyRegexMacros(options.macroContext);
+        expandMacrosPerMatch = Boolean(macroContext && hasMacroWrappingMatchRef(script.replaceString));
+        if (expandMacrosPerMatch || !macroContext || !templateForMatch.includes('{{')) return;
         const MATCH_SENTINEL = '\uE002YCY_ST_MATCH\uE003';
         const refSlots: string[] = [];
         const shielded = templateForMatch
@@ -561,10 +599,15 @@ export const applyStRegexScripts = (
             return `\uE004YCY_M${idx}\uE005`;
           })
           .replace(/\$/g, '$$$$')
-          .replace(/\uE006YCY_REF(\d+)\uE007/g, (_, idxStr) => refSlots[Number(idxStr)] ?? '')
-          .split(MATCH_SENTINEL)
-          .join('{{match}}');
+          .replace(/\uE006YCY_REF(\d+)\uE007/gi, (_, idxStr) => refSlots[Number(idxStr)] ?? '')
+          .replace(/\uE002YCY_ST_MATCH\uE003/gi, '{{match}}');
       };
+
+      const shieldCapturedBraces = (val: string): string => (
+        expandMacrosPerMatch && (val.includes('{{') || val.includes('}}'))
+          ? val.replace(/\{\{/g, '\uE00E').replace(/\}\}/g, '\uE00F')
+          : val
+      );
 
       const before = text;
       text = text.replace(regex, (...args) => {
@@ -577,26 +620,26 @@ export const applyStRegexScripts = (
         const groups = positionalRaw.map((g) => (typeof g === 'string' ? applyTrimStrings(g) : ''));
         const trimmedMatch = applyTrimStrings(fullMatch);
 
-        // 单遍函数式替换：符合 ECMAScript $& / $1..$99 / $<name> / $$ 规则，且不污染宏展开内容
+        // 单遍函数式替换：对齐 SillyTavern `regex/engine.js`（$0/{{match}}/$&/$1..$99/$<name>/$$ + trimStrings）
         const replaced = templateForMatch.replace(
           /\{\{match\}\}|\$<([^>]+)>|\$(\d{1,2})|\$&|\$\$/gi,
           (token, namedKey?: string, numStr?: string) => {
             if (token === '$$') return '$';
-            if (token === '$&' || token.toLowerCase() === '{{match}}') return trimmedMatch;
+            if (token === '$&' || token.toLowerCase() === '{{match}}') return shieldCapturedBraces(trimmedMatch);
             if (namedKey !== undefined) {
               if (!hasNamedGroups) return token;
               const val = namedGroups && Object.prototype.hasOwnProperty.call(namedGroups, namedKey)
                 ? namedGroups[namedKey]
                 : undefined;
-              return typeof val === 'string' ? applyTrimStrings(val) : '';
+              return typeof val === 'string' ? shieldCapturedBraces(applyTrimStrings(val)) : '';
             }
             if (numStr !== undefined) {
               const idx = Number(numStr);
-              if (idx >= 1 && idx <= groups.length) return groups[idx - 1];
+              if (idx >= 1 && idx <= groups.length) return shieldCapturedBraces(groups[idx - 1]);
               if (numStr.length === 2) {
                 const first = Number(numStr[0]);
                 if (first >= 1 && first <= groups.length) {
-                  return `${groups[first - 1]}${numStr[1]}`;
+                  return `${shieldCapturedBraces(groups[first - 1])}${numStr[1]}`;
                 }
               }
               return token;
@@ -604,8 +647,14 @@ export const applyStRegexScripts = (
             return token;
           },
         );
+        if (expandMacrosPerMatch && macroContext) {
+          const expandedPerMatch = replaced.includes('{{')
+            ? expandTavernMacros(replaced, macroContext)
+            : replaced;
+          return expandedPerMatch.replace(/\uE00E/g, '{{').replace(/\uE00F/g, '}}');
+        }
         return expandedMacroSlots.length > 0
-          ? replaced.replace(/\uE004YCY_M(\d+)\uE005/g, (_, idx) => expandedMacroSlots[Number(idx)] ?? '')
+          ? replaced.replace(/\uE004YCY_M(\d+)\uE005/gi, (_, idx) => expandedMacroSlots[Number(idx)] ?? '')
           : replaced;
       });
       if (text.length > MAX_ST_REGEX_INPUT) text = text.slice(0, MAX_ST_REGEX_INPUT);

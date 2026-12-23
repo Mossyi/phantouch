@@ -195,8 +195,8 @@ test('Wave 38-5: ST Master Preset Bundle build, parse & selective merge', async 
 
 test('Wave 38-6: Source invariants, DataMaid whitelist & UI wiring checks', () => {
   const chatSrc = ((readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8')) + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
-  const cardsSrc = (readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
-  const apiSrc = ((readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8')) + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
+  const cardsSrc = ((readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8')) + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsAuxModals.tsx'), 'utf8'));
+  const apiSrc = (((readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8')) + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8')) + '\n' + readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenAdvancedPanels.tsx'), 'utf8'));
   const msgSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   const promptSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernPromptInspectorModal.tsx'), 'utf8');
   const maidSrc = readFileSync(path.resolve(ROOT, 'src/core/tavern/tavernDataMaid.ts'), 'utf8');

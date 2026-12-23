@@ -545,7 +545,7 @@ export const expandTavernMacros = (
   };
   const restoreUntrustedChatText = (s: string): string => (
     shieldedChatSlots.length > 0
-      ? s.replace(/\uE008YCY_CHAT(\d+)\uE009/g, (_, idxStr) => shieldedChatSlots[Number(idxStr)] ?? '')
+      ? s.replace(/\uE008YCY_CHAT(\d+)\uE009/gi, (_, idxStr) => shieldedChatSlots[Number(idxStr)] ?? '')
       : s
   );
 
@@ -770,7 +770,7 @@ export const expandTavernMacros = (
           const isGlobal = op.includes('globalvar');
           if (!allowWrites || context.readOnly) return context.readOnly ? '' : full;
           if (!isGlobal && !vars) return full;
-          const expandedKey = rawKey.includes('{{') ? applyVarOps(rawKey, vars, allowWrites, depth + 1) : rawKey;
+          const expandedKey = restoreUntrustedChatText(rawKey.includes('{{') ? applyVarOps(rawKey, vars, allowWrites, depth + 1) : rawKey);
           const key = safeVarKey(expandedKey.slice(0, 80));
           if (!key) return '';
           let evaluatedBody = rawBody.includes('{{') ? applyVarOps(rawBody, vars, allowWrites, depth + 1) : rawBody;
@@ -778,7 +778,8 @@ export const expandTavernMacros = (
             evaluatedBody = expandInlineUtilMacros(evaluatedBody);
             evaluatedBody = expandRisuConditionals(evaluatedBody);
           }
-          const finalVal = (hashFlag === '#' ? evaluatedBody : evaluatedBody.trim()).slice(0, 4_000);
+          const restoredBody = restoreUntrustedChatText(evaluatedBody);
+          const finalVal = (hashFlag === '#' ? restoredBody : restoredBody.trim()).slice(0, 4_000);
           if (op === 'setvar' && vars) {
             vars[key] = finalVal;
             context.onVariableChange?.(key, finalVal);
@@ -832,11 +833,11 @@ export const expandTavernMacros = (
         const shortPrefix = shortMatch[1];
         const shortKey = shortMatch[2];
         if (shortPrefix === '.') {
-          out += vars ? resolveNestedVariablePath(vars, shortKey, userName) : full;
+          out += vars ? stashUntrustedChatText(resolveNestedVariablePath(vars, shortKey, userName)) : full;
         } else {
           const gvars = ensureGlobalVars();
           const fromGlobal = resolveNestedVariablePath(gvars, shortKey, userName);
-          out += fromGlobal || (vars ? resolveNestedVariablePath(vars, shortKey, userName) : '');
+          out += stashUntrustedChatText(fromGlobal || (vars ? resolveNestedVariablePath(vars, shortKey, userName) : ''));
         }
         continue;
       }
@@ -863,7 +864,7 @@ export const expandTavernMacros = (
           evaluatedVal = expandInlineUtilMacros(evaluatedVal);
           evaluatedVal = expandRisuConditionals(evaluatedVal);
         }
-        const finalVal = evaluatedVal.trim().slice(0, 4_000);
+        const finalVal = restoreUntrustedChatText(evaluatedVal).trim().slice(0, 4_000);
         if (assignOp === '=') {
           if (isGlobal) commitGlobalVar(key, finalVal);
           else if (vars) {
@@ -1003,9 +1004,9 @@ export const expandTavernMacros = (
         if (op === 'setvar') {
           const pair = splitTwo();
           if (!pair) return full;
-          const key = safeVarKey(pair[0].slice(0, 80));
+          const key = safeVarKey(restoreUntrustedChatText(pair[0]).slice(0, 80));
           if (key && vars) {
-            const val = pair[1].slice(0, 4_000);
+            const val = restoreUntrustedChatText(pair[1]).slice(0, 4_000);
             vars[key] = val;
             context.onVariableChange?.(key, val);
           }
@@ -1014,10 +1015,10 @@ export const expandTavernMacros = (
         if (op === 'addvar') {
           const pair = splitTwo();
           if (!pair) return full;
-          const key = safeVarKey(pair[0].slice(0, 80));
+          const key = safeVarKey(restoreUntrustedChatText(pair[0]).slice(0, 80));
           if (key && vars) {
             const curRaw = readOwnString(vars, key);
-            const deltaRaw = pair[1];
+            const deltaRaw = restoreUntrustedChatText(pair[1]);
             const curTrim = curRaw.trim();
             const deltaTrim = deltaRaw.trim();
             const curNum = curTrim === '' ? 0 : Number(curTrim);
@@ -1057,7 +1058,7 @@ export const expandTavernMacros = (
         if (op === 'getvar' || op === 'var' || op === 'get_message_variable' || op === 'get_var') {
           const sepIdx = argsStr.indexOf('::');
           if (sepIdx !== -1) {
-            const keyPart = argsStr.slice(0, sepIdx).trim();
+            const keyPart = restoreUntrustedChatText(argsStr.slice(0, sepIdx)).trim();
             const restPart = argsStr.slice(sepIdx + 2);
             const secondSep = restPart.indexOf('::');
             const arg2 = secondSep !== -1 ? restPart.slice(0, secondSep) : restPart;
@@ -1066,28 +1067,28 @@ export const expandTavernMacros = (
             const rawBaseVal = resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName, true);
             const trimmedRawBase = rawBaseVal.trim();
             if (trimmedRawBase.startsWith('[') || trimmedRawBase.startsWith('{')) {
-              const indexed = readStructuredFromRaw(trimmedRawBase, arg2, trimmedRawBase.startsWith('['));
-              if (indexed) return indexed;
+              const indexed = readStructuredFromRaw(trimmedRawBase, restoreUntrustedChatText(arg2), trimmedRawBase.startsWith('['));
+              if (indexed) return stashUntrustedChatText(indexed);
               return arg3 !== undefined ? arg3 : '';
             }
             const baseVal = resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName);
-            if (baseVal) return baseVal;
+            if (baseVal) return stashUntrustedChatText(baseVal);
             return arg3 !== undefined ? arg3 : arg2;
           }
-          return vars ? resolveNestedVariablePath(vars, argsStr.slice(0, 120), userName) : full;
+          return vars ? stashUntrustedChatText(resolveNestedVariablePath(vars, restoreUntrustedChatText(argsStr).slice(0, 120), userName)) : full;
         }
         if (op === 'getvarindex' || op === 'getvarkey') {
           const pair = splitTwo();
           if (!pair || !vars) return '';
-          const key = safeVarKey(pair[0].slice(0, 80));
-          return key ? readStructured(vars, key, pair[1], op === 'getvarindex') : '';
+          const key = safeVarKey(restoreUntrustedChatText(pair[0]).slice(0, 80));
+          return key ? stashUntrustedChatText(readStructured(vars, key, restoreUntrustedChatText(pair[1]), op === 'getvarindex')) : '';
         }
         if (op === 'setvarindex' || op === 'setvarkey') {
           const triple = splitThree();
           if (!triple || !vars) return '';
-          const key = safeVarKey(triple[0].slice(0, 80));
+          const key = safeVarKey(restoreUntrustedChatText(triple[0]).slice(0, 80));
           if (key) {
-            writeStructured(vars, key, triple[1], triple[2], op === 'setvarindex', (k, v) => {
+            writeStructured(vars, key, restoreUntrustedChatText(triple[1]), restoreUntrustedChatText(triple[2]), op === 'setvarindex', (k, v) => {
               vars[k] = v;
               context.onVariableChange?.(k, v);
             });
@@ -1099,18 +1100,18 @@ export const expandTavernMacros = (
         if (op === 'setglobalvar') {
           const pair = splitTwo();
           if (!pair) return full;
-          const key = safeVarKey(pair[0].slice(0, 80));
-          if (key) commitGlobalVar(key, pair[1].slice(0, 4_000));
+          const key = safeVarKey(restoreUntrustedChatText(pair[0]).slice(0, 80));
+          if (key) commitGlobalVar(key, restoreUntrustedChatText(pair[1]).slice(0, 4_000));
           return '';
         }
         if (op === 'addglobalvar') {
           const pair = splitTwo();
           if (!pair) return full;
-          const key = safeVarKey(pair[0].slice(0, 80));
+          const key = safeVarKey(restoreUntrustedChatText(pair[0]).slice(0, 80));
           if (key) {
             const gvars = ensureGlobalVars();
             const curRaw = readOwnString(gvars, key);
-            const deltaRaw = pair[1];
+            const deltaRaw = restoreUntrustedChatText(pair[1]);
             const curTrim = curRaw.trim();
             const deltaTrim = deltaRaw.trim();
             const curNum = curTrim === '' ? 0 : Number(curTrim);
@@ -1149,7 +1150,7 @@ export const expandTavernMacros = (
           const gvars = ensureGlobalVars();
           const sepIdx = argsStr.indexOf('::');
           if (sepIdx !== -1) {
-            const keyPart = argsStr.slice(0, sepIdx).trim();
+            const keyPart = restoreUntrustedChatText(argsStr.slice(0, sepIdx)).trim();
             const restPart = argsStr.slice(sepIdx + 2);
             const secondSep = restPart.indexOf('::');
             const arg2 = secondSep !== -1 ? restPart.slice(0, secondSep) : restPart;
@@ -1158,31 +1159,32 @@ export const expandTavernMacros = (
               || (vars ? resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName, true) : '');
             const trimmedRawBase = rawBaseVal.trim();
             if (trimmedRawBase.startsWith('[') || trimmedRawBase.startsWith('{')) {
-              const indexed = readStructuredFromRaw(trimmedRawBase, arg2, trimmedRawBase.startsWith('['));
-              if (indexed) return indexed;
+              const indexed = readStructuredFromRaw(trimmedRawBase, restoreUntrustedChatText(arg2), trimmedRawBase.startsWith('['));
+              if (indexed) return stashUntrustedChatText(indexed);
               return arg3 !== undefined ? arg3 : '';
             }
             const baseVal = resolveNestedVariablePath(gvars, keyPart.slice(0, 120), userName)
               || (vars ? resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName) : '');
-            if (baseVal) return baseVal;
+            if (baseVal) return stashUntrustedChatText(baseVal);
             return arg3 !== undefined ? arg3 : arg2;
           }
-          const fromGlobal = resolveNestedVariablePath(gvars, argsStr.slice(0, 120), userName);
-          if (fromGlobal) return fromGlobal;
-          return vars ? resolveNestedVariablePath(vars, argsStr.slice(0, 120), userName) : '';
+          const cleanKey = restoreUntrustedChatText(argsStr).slice(0, 120);
+          const fromGlobal = resolveNestedVariablePath(gvars, cleanKey, userName);
+          if (fromGlobal) return stashUntrustedChatText(fromGlobal);
+          return vars ? stashUntrustedChatText(resolveNestedVariablePath(vars, cleanKey, userName)) : '';
         }
         if (op === 'getglobalvarindex' || op === 'getglobalvarkey') {
           const pair = splitTwo();
           if (!pair) return '';
-          const key = safeVarKey(pair[0].slice(0, 80));
-          return key ? readStructured(ensureGlobalVars(), key, pair[1], op === 'getglobalvarindex') : '';
+          const key = safeVarKey(restoreUntrustedChatText(pair[0]).slice(0, 80));
+          return key ? stashUntrustedChatText(readStructured(ensureGlobalVars(), key, restoreUntrustedChatText(pair[1]), op === 'getglobalvarindex')) : '';
         }
         if (op === 'setglobalvarindex' || op === 'setglobalvarkey') {
           const triple = splitThree();
           if (!triple) return '';
-          const key = safeVarKey(triple[0].slice(0, 80));
+          const key = safeVarKey(restoreUntrustedChatText(triple[0]).slice(0, 80));
           if (key) {
-            writeStructured(ensureGlobalVars(), key, triple[1], triple[2], op === 'setglobalvarindex', commitGlobalVar);
+            writeStructured(ensureGlobalVars(), key, restoreUntrustedChatText(triple[1]), restoreUntrustedChatText(triple[2]), op === 'setglobalvarindex', commitGlobalVar);
           }
           return '';
         }

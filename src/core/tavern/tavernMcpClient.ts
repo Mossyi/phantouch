@@ -133,6 +133,20 @@ export const saveTavernMcpServers = (servers: readonly TavernMcpServerConfig[]):
   for (const id of [...transientMcpAuth.keys()]) {
     if (!activeIds.has(id)) transientMcpAuth.delete(id);
   }
+  // Wave 66: 清理已删除或 URL/鉴权变更服务器的 MCP 会话缓存，避免复用陈旧会话
+  const changedOrRemovedIds = new Set<string>();
+  for (const [prevId, prevSrv] of prevById.entries()) {
+    const nextSrv = normalized.find((s) => s.id === prevId);
+    if (!nextSrv || nextSrv.url !== prevSrv.url || (nextSrv.authHeader || '') !== (prevSrv.authHeader || '')) {
+      changedOrRemovedIds.add(prevId);
+    }
+  }
+  if (changedOrRemovedIds.size > 0) {
+    for (const cacheKey of [...mcpSessionCache.keys()]) {
+      const prefixId = cacheKey.split('::')[0];
+      if (changedOrRemovedIds.has(prefixId)) mcpSessionCache.delete(cacheKey);
+    }
+  }
   const toPersist = normalized.map((s) => {
     if (s.authHeader) transientMcpAuth.set(s.id, { auth: s.authHeader, origin: getOrigin(s.url) });
     else transientMcpAuth.delete(s.id);
@@ -210,9 +224,22 @@ const readMcpReply = async (response: Response, id: string): Promise<McpRpcReply
   }
 };
 
+const MAX_MCP_RESPONSE_BYTES = 512_000;
+const MCP_NATIVE_TIMEOUT_MS = 20_000;
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 const MCP_SESSION_TTL_MS = 10 * 60 * 1000;
 const MAX_MCP_LIST_PAGES = 5;
+
+const hashMcpAuthFingerprint = (authHeader?: string): string => {
+  const s = String(authHeader || '').trim();
+  if (!s) return 'anon';
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16);
+};
 
 interface CachedMcpSession {
   url: string;
@@ -231,7 +258,7 @@ export const clearTavernMcpSessionCache = (serverKey?: string): void => {
 };
 
 const getMcpSessionCacheKey = (server: Pick<TavernMcpServerConfig, 'url' | 'authHeader'> & { id?: string }): string =>
-  `${server.id || ''}::${server.url}`;
+  `${server.id || ''}::${server.url}::${hashMcpAuthFingerprint(server.authHeader)}`;
 
 const extractHeaderCaseInsensitive = (
   headers: Headers | Record<string, string> | undefined,
@@ -255,22 +282,14 @@ const mcpSingleJsonRpcCall = async (
   reqId: string | null,
   signal: AbortSignal,
 ): Promise<{ status: number; sessionId?: string; payload?: McpRpcReply; ok: boolean }> => {
+  let resp: Response | null = null;
   try {
-    const resp = await fetch(safeUrl, {
+    resp = await fetch(safeUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(bodyObj),
       signal,
     });
-    const sessionId = extractHeaderCaseInsensitive(resp.headers, 'mcp-session-id');
-    if (!resp.ok) {
-      return { status: resp.status, sessionId, ok: false };
-    }
-    if (reqId === null) {
-      return { status: resp.status, sessionId, ok: true };
-    }
-    const payload = await readMcpReply(resp, reqId);
-    return { status: resp.status, sessionId, payload, ok: true };
   } catch (fetchErr) {
     if (signal.aborted) throw fetchErr;
     const isNative = typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform();
@@ -280,7 +299,10 @@ const mcpSingleJsonRpcCall = async (
       headers,
       data: bodyObj,
       responseType: 'text',
+      connectTimeout: MCP_NATIVE_TIMEOUT_MS,
+      readTimeout: MCP_NATIVE_TIMEOUT_MS,
     });
+    if (signal.aborted) throw new DOMException('已取消 MCP 请求', 'AbortError');
     const status = Number(nativeResp?.status || 0);
     const sessionId = extractHeaderCaseInsensitive(nativeResp?.headers as Record<string, string> | undefined, 'mcp-session-id');
     if (status < 200 || status >= 300) {
@@ -290,6 +312,12 @@ const mcpSingleJsonRpcCall = async (
       return { status, sessionId, ok: true };
     }
     const rawData = nativeResp?.data;
+    const rawByteSize = typeof rawData === 'string'
+      ? new TextEncoder().encode(rawData).byteLength
+      : (rawData !== undefined ? new TextEncoder().encode(JSON.stringify(rawData)).byteLength : 0);
+    if (rawByteSize > MAX_MCP_RESPONSE_BYTES) {
+      throw new Error('MCP 响应超过大小限制');
+    }
     let parsed: unknown = rawData;
     if (typeof rawData === 'string') {
       const trimmed = rawData.trim();
@@ -300,7 +328,7 @@ const mcpSingleJsonRpcCall = async (
           const raw = eventData.trim();
           if (!raw || raw === '[DONE]') return;
           try { matched = matchMcpReply(JSON.parse(raw), reqId); } catch {}
-        });
+        }, MAX_MCP_RESPONSE_BYTES);
         parser.push(rawData);
         parser.flush();
         if (!matched) throw new Error('MCP 未返回当前请求的有效响应');
@@ -312,6 +340,17 @@ const mcpSingleJsonRpcCall = async (
     if (!matched) throw new Error('MCP 未返回当前请求的有效响应');
     return { status, sessionId, payload: matched, ok: true };
   }
+
+  // Wave 66: readMcpReply 放在 fetch fallback catch 外，响应解析/超限报错绝不重放有副作用的 tools/call
+  const sessionId = extractHeaderCaseInsensitive(resp.headers, 'mcp-session-id');
+  if (!resp.ok) {
+    return { status: resp.status, sessionId, ok: false };
+  }
+  if (reqId === null) {
+    return { status: resp.status, sessionId, ok: true };
+  }
+  const payload = await readMcpReply(resp, reqId);
+  return { status: resp.status, sessionId, payload, ok: true };
 };
 
 const ensureMcpSessionInitialized = async (

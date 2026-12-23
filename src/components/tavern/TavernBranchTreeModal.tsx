@@ -559,7 +559,7 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
                           dy="-2"
                           fontSize="10"
                           fontWeight="700"
-                          fill="#0f172a"
+                          fill="var(--ink, #0f172a)"
                         >
                           {node.archive.pinned ? '📌 ' : ''}{node.archive.title.slice(0, 12)}{node.archive.title.length > 12 ? '…' : ''}
                         </text>
@@ -567,7 +567,7 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
                           x={22}
                           dy="11"
                           fontSize="8.5"
-                          fill="#64748b"
+                          fill="var(--ink-secondary, #64748b)"
                         >
                           {kind.label}{isActive ? ' · 当前' : ''}
                         </text>

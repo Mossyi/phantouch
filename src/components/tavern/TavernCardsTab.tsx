@@ -1,8 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState, useRef } from 'react';
-import { createPortal } from 'react-dom';
 import { TavernAvatar } from './TavernAvatar';
-const TavernLifetimeStatsModal = lazy(() => import('./TavernLifetimeStatsModal').then((m) => ({ default: m.TavernLifetimeStatsModal })));
 const TavernCardStudioModal = lazy(() => import('./TavernCardStudioModal').then((m) => ({ default: m.TavernCardStudioModal })));
+const TavernCardsAuxModals = lazy(() => import('./TavernCardsAuxModals').then((m) => ({ default: m.TavernCardsAuxModals })));
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
@@ -22,10 +21,7 @@ import {
   type TavernTagStyleMap,
 } from '../../core/tavern/tavernTagManager';
 import {
-  buildTavernCardsZipBundle,
   findDuplicateTavernCard,
-  mergeDuplicateTavernCard,
-  type TavernDuplicateCardMergeMode,
 } from '../../core/tavern/tavernCardMerge';
 const TavernCardCleanupDrawer = lazy(() =>
   import('./TavernCardCleanupDrawer').then((m) => ({ default: m.TavernCardCleanupDrawer })),
@@ -37,9 +33,7 @@ const TavernCardTagManagerPanel = lazy(() =>
   import('./TavernCardTagManagerPanel').then((m) => ({ default: m.TavernCardTagManagerPanel })),
 );
 import {
-  applyCardRevisionToCard,
   recordCardRevision,
-  type TavernCardRevisionEntry,
 } from '../../core/tavern/tavernCardRevisions';
 import {
   clearTavernCardTrash,
@@ -49,19 +43,8 @@ import {
   removeCardFromTavernTrash,
   type TavernTrashedCardEntry,
 } from '../../core/tavern/tavernCardTrash';
-const TavernCardRevisionsModal = lazy(() =>
-  import('./TavernCardRevisionsModal').then((m) => ({ default: m.TavernCardRevisionsModal })),
-);
-const TavernV3AssetsModal = lazy(() =>
-  import('./TavernV3AssetsModal').then((m) => ({ default: m.TavernV3AssetsModal })),
-);
 import { generateTavernAiImage, resolveTavernImageApiKey } from '../../core/tavern/tavernImageGenerator';
 import { getCardImagePrompt } from '../../core/tavern/tavernImageModes';
-import {
-  buildExpressionSpritePrompt,
-  getMissingExpressionEmotions,
-  TAVERN_EXPRESSION_PACK_SPECS,
-} from '../../core/tavern/tavernExpressionPackGen';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import {
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
@@ -97,12 +80,6 @@ import {
   type TavernCardCustomExpressionsMap,
 } from '../../core/tavern/tavernEmotions';
 import { createStoredWallpaper, createStoredSprite } from '../../core/tavern/tavernImageStorage';
-import {
-  buildTavernCardWriterRequest,
-  parseAIGeneratedTavernCard,
-  TAVERN_CARD_WRITER_SYSTEM_PROMPT,
-} from '../../core/tavern/tavernCardWriter';
-import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
 import { LLMClient } from '../../core/ai/llmClient';
 import { buildTavernAuxiliaryLlmGenerationOptions, loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
 import { getTavernTtsVoiceOptions } from '../../core/tavern/tavernVoice';
@@ -112,12 +89,6 @@ import { deleteRpgDataForCard } from '../../core/tavern/tavernRpgSlots';
 import { exportTextFile } from '../../core/ui/exportFile';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
-const TavernCreatorNotesModal = lazy(() =>
-  import('./TavernChatAuxModals').then((m) => ({ default: m.TavernCreatorNotesModal })),
-);
-const TavernGlobalSearchModal = lazy(() =>
-  import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGlobalSearchModal })),
-);
 import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2, History } from 'lucide-react';
 import { fetchCharacterCardFromUrl } from '../../core/tavern/tavernCardUrlImport';
 import {
@@ -350,6 +321,11 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const handleBatchGenerateMissingExpressions = async () => {
     if (!editingCard || exprPackProgress?.running) return;
+    const {
+      buildExpressionSpritePrompt,
+      getMissingExpressionEmotions,
+      TAVERN_EXPRESSION_PACK_SPECS,
+    } = await import('../../core/tavern/tavernExpressionPackGen');
     const missing = getMissingExpressionEmotions(editingCard);
     if (missing.length === 0) {
       showNotice('8 个标准表情差分槽已全部填满，无需补全');
@@ -654,6 +630,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     const chosen = cards.filter((c) => bulkSelectedIds.has(c.id));
     if (chosen.length === 0) return;
     try {
+      const { buildTavernCardsZipBundle } = await import('../../core/tavern/tavernCardMerge');
       const zipBytes = buildTavernCardsZipBundle(chosen, loadTavernWorldbooks());
       await shareOrDownloadBytes(
         zipBytes,
@@ -813,6 +790,11 @@ export const TavernCardsTab: React.FC<Props> = ({
     if (isGenerating) return;
     setWriterError(null);
     let requestText = '';
+    const {
+      buildTavernCardWriterRequest,
+      parseAIGeneratedTavernCard,
+      TAVERN_CARD_WRITER_SYSTEM_PROMPT,
+    } = await import('../../core/tavern/tavernCardWriter');
     try {
       requestText = buildTavernCardWriterRequest(briefOverride ?? aiBrief);
     } catch (error) {
@@ -828,6 +810,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       const tavernConfig = store.getTavernModelConfig();
       let reply = '';
       if (tavernConfig.provider === 'dzmm') {
+        const { DZMMApiClient } = await import('../../core/tavern/dzmmApiClient');
         const writerCard: TavernCharacterCard = {
           id: 'ai_card_writer',
           name: 'AI 角色卡工坊',
@@ -898,6 +881,7 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const handleSaveGeneratedCard = async () => {
     if (!generatedCard) return;
+    const { parseAIGeneratedTavernCard } = await import('../../core/tavern/tavernCardWriter');
     const card = parseAIGeneratedTavernCard(JSON.stringify({
       ...generatedCard,
       firstMessage: generatedCard.firstMessage,
@@ -1234,6 +1218,7 @@ export const TavernCardsTab: React.FC<Props> = ({
         creator: '役次元',
         source: 'preset',
       };
+      const { DZMMApiClient } = await import('../../core/tavern/dzmmApiClient');
       return await DZMMApiClient.chatWithCard({
         apiToken: tavernConfig.apiKey,
         model: tavernConfig.model,
@@ -3505,154 +3490,32 @@ export const TavernCardsTab: React.FC<Props> = ({
           );
         })()}
       </section>
-      {Boolean(viewingNotesCard) && (
+      {Boolean(viewingNotesCard || showGlobalSearchModal || pendingDuplicateImport || showLifetimeStatsModal || revisionsCard || (showV3AssetsModal && editingCard?.v3Assets)) && (
         <Suspense fallback={null}>
-          <TavernCreatorNotesModal
-            open={Boolean(viewingNotesCard)}
-            cardName={viewingNotesCard?.nickname || viewingNotesCard?.name || ''}
-            creator={viewingNotesCard?.creator}
-            version={viewingNotesCard?.characterVersion}
-            notes={viewingNotesCard?.creatorNotes || ''}
-            onClose={() => setViewingNotesCard(null)}
-          />
-        </Suspense>
-      )}
-      {showGlobalSearchModal && (
-        <Suspense fallback={null}>
-          <TavernGlobalSearchModal
-            open={showGlobalSearchModal}
-            onSelectHit={(hit) => {
-              setShowGlobalSearchModal(false);
-              const target = cards.find((c) => c.id === hit.cardId);
-              if (target) {
-                onSelectCardAndChat(target);
-                showNotice(`已打开「${hit.cardName}」· 命中楼层 #${hit.floorIndex}`);
-              }
-            }}
-            onClose={() => setShowGlobalSearchModal(false)}
-          />
-        </Suspense>
-      )}
-      {pendingDuplicateImport && typeof document !== 'undefined' && createPortal(
-        <div
-          className="fixed inset-0 z-[98] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
-          onClick={() => setPendingDuplicateImport(null)}
-        >
-          <div
-            className="w-full max-w-sm rounded-3xl border border-pink-200 bg-white p-4 shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div>
-              <h4 className="text-sm font-black text-slate-800">⚠️ 检测到重名角色卡</h4>
-              <p className="mt-1 text-[10.5px] leading-relaxed text-slate-600">
-                本地已存在角色 <strong>「{pendingDuplicateImport.existing.name}」</strong>，请选择本次导入策略：
-              </p>
-            </div>
-            <div className="space-y-2">
-              {([
-                ['overwrite_keep_chat', '🔄 覆盖设定（100% 保留聊天记录与记忆）', '保留原角色 ID、会话历史、存档和记忆库，仅更新最新角色设定与资产', 'border-pink-300 bg-pink-50 text-pink-900 hover:bg-pink-100'],
-                ['merge_assets_only', '🎨 仅合并立绘 / 图集 / 多开场白', '完全保留现有文字人设与调教内容，仅增量补齐新卡的表情立绘、相册和开场白', 'border-violet-200 bg-violet-50 text-violet-900 hover:bg-violet-100'],
-                ['save_as_copy', '📄 另存为独立新卡副本', '自动分配全新 ID 并加 (新导入) 后缀，与旧角色互不干扰', 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'],
-              ] as Array<[TavernDuplicateCardMergeMode, string, string, string]>).map(([mode, title, desc, cls]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={async () => {
-                    const pending = pendingDuplicateImport;
-                    setPendingDuplicateImport(null);
-                    if (mode === 'overwrite_keep_chat') {
-                      recordCardRevision(pending.existing, '重名覆盖导入前自动快照');
-                    }
-                    const merged = mergeDuplicateTavernCard(pending.existing, pending.incoming, mode);
-                    if (merged.regexScripts?.length) {
-                      merged.regexScripts = merged.regexScripts.map((s) => ({ ...s, cardId: merged.id }));
-                    }
-                    if (mode !== 'save_as_copy' && pending.existing.linkedWorldbookId && !merged.linkedWorldbookId) {
-                      merged.linkedWorldbookId = pending.existing.linkedWorldbookId;
-                    }
-                    await commitImportedCard(merged, pending.companionWorldbooks, {
-                      silentNotice: pending.silentNotice,
-                      skipDuplicatePrompt: true,
-                    });
-                  }}
-                  className={`w-full rounded-2xl border p-2.5 text-left transition ${cls}`}
-                >
-                  <div className="text-[11px] font-black">{title}</div>
-                  <div className="mt-0.5 text-[9.5px] opacity-80">{desc}</div>
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => setPendingDuplicateImport(null)}
-              className="w-full rounded-xl border border-slate-200 py-1.5 text-[10.5px] font-bold text-slate-500 hover:bg-slate-50"
-            >
-              取消导入
-            </button>
-          </div>
-        </div>,
-        document.body,
-      )}
-      {showLifetimeStatsModal && (
-        <Suspense fallback={null}>
-          <TavernLifetimeStatsModal
-            open={true}
+          <TavernCardsAuxModals
+            store={store}
             cards={cards}
-            getMessagesForCard={(cid) => store.getSession(cid) || []}
-            onSelectCard={(cid) => {
-              const target = cards.find((c) => c.id === cid);
-              if (target) {
-                setActiveCardId(target.id);
-                onSelectCard(target);
-              }
-            }}
-            onClose={() => setShowLifetimeStatsModal(false)}
-          />
-        </Suspense>
-      )}
-      {revisionsCard && (
-        <Suspense fallback={null}>
-          <TavernCardRevisionsModal
-            open={true}
-            card={revisionsCard}
-            onRollback={async (targetCard, rev: TavernCardRevisionEntry) => {
-              recordCardRevision(targetCard, '回滚历史版本前自动备份');
-              const restored = applyCardRevisionToCard(targetCard, rev);
-              const ok = await store.updateCardInPlaceAsync(restored);
-              if (!ok) {
-                showNotice('角色卡回滚保存失败，请检查存储空间');
-                return;
-              }
-              setCards(store.getCards());
-              setRevisionsCard(restored);
-              if (activeCardId === restored.id) onSelectCard(restored);
-              showNotice(`⏪ 已回滚「${restored.name}」至历史快照（${rev.reason}）`);
-            }}
-            onClose={() => setRevisionsCard(null)}
-          />
-        </Suspense>
-      )}
-      {showV3AssetsModal && editingCard?.v3Assets && (
-        <Suspense fallback={null}>
-          <TavernV3AssetsModal
-            open={true}
-            onClose={() => setShowV3AssetsModal(false)}
-            cardName={editingCard.name}
-            v3Assets={editingCard.v3Assets}
-            onSetWallpaper={(url, assetName) => {
-              setEditingCard((prev) => (prev ? { ...prev, sceneWallpaper: url } : prev));
-              showNotice(`🖼️ 已将 V3 资产「${assetName}」设为场景壁纸（记得保存角色卡）`);
-            }}
-            onSetAvatar={(url, assetName) => {
-              setEditingCard((prev) => (prev ? { ...prev, avatar: url } : prev));
-              showNotice(`👤 已将 V3 资产「${assetName}」设为角色头像（记得保存角色卡）`);
-            }}
-            onBindEmotion={(emotion, url, assetName) => {
-              setEditingCard((prev) => (prev
-                ? { ...prev, expressions: { ...(prev.expressions || {}), [emotion]: url } }
-                : prev));
-              showNotice(`✨ 已将 V3 资产「${assetName}」绑定到 [${emotion}] 表情槽（记得保存角色卡）`);
-            }}
+            setCards={setCards}
+            activeCardId={activeCardId}
+            setActiveCardId={setActiveCardId}
+            onSelectCard={onSelectCard}
+            onSelectCardAndChat={onSelectCardAndChat}
+            showNotice={showNotice}
+            viewingNotesCard={viewingNotesCard}
+            setViewingNotesCard={setViewingNotesCard}
+            showGlobalSearchModal={showGlobalSearchModal}
+            setShowGlobalSearchModal={setShowGlobalSearchModal}
+            pendingDuplicateImport={pendingDuplicateImport}
+            setPendingDuplicateImport={setPendingDuplicateImport}
+            commitImportedCard={commitImportedCard}
+            showLifetimeStatsModal={showLifetimeStatsModal}
+            setShowLifetimeStatsModal={setShowLifetimeStatsModal}
+            revisionsCard={revisionsCard}
+            setRevisionsCard={setRevisionsCard}
+            showV3AssetsModal={showV3AssetsModal}
+            setShowV3AssetsModal={setShowV3AssetsModal}
+            editingCard={editingCard}
+            setEditingCard={setEditingCard}
           />
         </Suspense>
       )}

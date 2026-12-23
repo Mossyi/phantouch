@@ -291,7 +291,7 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                 <h3 className="text-sm font-black text-slate-800">我的玩家预设</h3>
                 <p className="mt-1 text-[10px] font-medium leading-relaxed text-slate-500">启用的预设会与全局身份一起注入。可同时启用多条，适合保存称呼、互动风格或不同剧情身份。</p>
               </div>
-              <button type="button" disabled={profile.presets.length >= MAX_TAVERN_PLAYER_PRESETS} onClick={() => { if (draft && (draft.name.trim() || draft.prompt.trim())) { if (!window.confirm('当前正在编辑的玩家预设尚未保存，确定要放弃并新建吗？')) return; } setDraft({ ...EMPTY_DRAFT }); }} className="flex shrink-0 items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-2 text-[10px] font-black text-white disabled:cursor-not-allowed disabled:opacity-50 shadow-sm shadow-pink-500/20 active:scale-95"><Plus className="h-3.5 w-3.5" />新建</button>
+              <button type="button" disabled={profile.presets.length >= MAX_TAVERN_PLAYER_PRESETS} onClick={() => { if (isDraftDirty()) { if (!window.confirm('当前正在编辑的玩家预设尚未保存，确定要放弃并新建吗？')) return; } setDraft({ ...EMPTY_DRAFT }); }} className="flex shrink-0 items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-2 text-[10px] font-black text-white disabled:cursor-not-allowed disabled:opacity-50 shadow-sm shadow-pink-500/20 active:scale-95"><Plus className="h-3.5 w-3.5" />新建</button>
             </div>
 
             <div className="flex items-center justify-between rounded-xl bg-pink-50/50 border border-pink-100/60 px-3 py-2 text-[9px] font-bold text-slate-600">

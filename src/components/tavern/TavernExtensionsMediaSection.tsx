@@ -555,9 +555,9 @@ export const TavernExtensionsMediaSection: React.FC<TavernExtensionsMediaSection
                   const saved = saveTavernCustomTtsConfig(customTtsConfig);
                   if (isMountedRef.current) setCustomTtsConfig(saved);
                   await speakWithCustomTts('你好呀，这是一段自定义角色语音通道连通性测试。', saved);
-                  flashNotice('自定义 TTS 试听播放完成');
+                  if (isMountedRef.current) flashNotice('自定义 TTS 试听播放完成');
                 } catch (err) {
-                  flashNotice(err instanceof Error ? err.message : '自定义 TTS 试听失败');
+                  if (isMountedRef.current) flashNotice(err instanceof Error ? err.message : '自定义 TTS 试听失败');
                 } finally {
                   if (isMountedRef.current) setTtsTesting(false);
                 }

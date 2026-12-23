@@ -40,11 +40,13 @@ export default defineConfig({
           }
           if (id.includes('/src/core/tavern/')) {
             if (/\/(tavernRpg|tavernRpgGuidance|tavernRpgContent|tavernRpgWorldGen|tavernRpgChains|tavernRpgEndings|tavernRpgWeather|tavernRpgCard|tavernRpgFun|tavernRpgArt|tavernRpgSlots|bountyQuestEngine|diaryCapsuleEngine|rpgIcons)/.test(id)) return 'tavern-rpg-legacy';
-            if (/\/(tavernCardParser|tavernCardWriter|tavernCardMerge|tavernCardLinter|tavernCardUrlImport|tavernJsonl|zipAndPngUtils)/.test(id)) return 'tavern-parsers';
+            if (/\/(tavernJsonl)\.ts$/.test(id)) return 'tavern-jsonl';
+            if (/\/(tavernCardParser|tavernCardWriter|tavernCardMerge|tavernCardLinter|tavernCardUrlImport|zipAndPngUtils)/.test(id)) return 'tavern-parsers';
             if (/\/(signInCodeEngine)/.test(id)) return 'tavern-backup-engine';
             if (/\/(tavernRemoteSync|tavernSyncCrypto)/.test(id)) return 'tavern-remote-sync';
             if (/\/(stExtensionHost|tavernMcpClient|tavernVectorMemory|tavernDataBank|tavernToolCalling)/.test(id)) return 'tavern-sync-ext';
-            if (/\/(tavernWorkshopRuntime|tavernWorldClock|tavernSwipeCompare|tavernDirectorStage|tavernPlotOracle|tavernWritingAnalytics|tavernInventory|tavernClueBoard|tavernWordBan|tavernNarrativeStyle|tavernArcBeats|tavernLocationMap|tavernWardrobe|tavernSpeechStyle|tavernFactions|tavernStatusEffects|tavernInWorldMessages|tavernContractsLedger|tavernPsychProfile|tavernMilestones|tavernOutputBlueprint|tavernCharacterStats|tavernGroupRelations|tavernPhraseSnippets|tavernStoryChoices|tavernDiceTray|tavernQuoteCard|tavernSlopInspector|tavernCostEstimator|tavernThemeGenerator)/.test(id)) return 'tavern-workshop';
+            if (/\/(tavernSlopInspector|tavernWritingAnalytics|tavernThemeGenerator|tavernSwipeCompare|tavernQuoteCard|tavernDiceTray|tavernStoryChoices|tavernCostEstimator)\.ts$/.test(id)) return 'tavern-workshop-tools';
+            if (/\/(tavernWorkshopRuntime|tavernWorldClock|tavernDirectorStage|tavernPlotOracle|tavernInventory|tavernClueBoard|tavernWordBan|tavernNarrativeStyle|tavernArcBeats|tavernLocationMap|tavernWardrobe|tavernSpeechStyle|tavernFactions|tavernStatusEffects|tavernInWorldMessages|tavernContractsLedger|tavernPsychProfile|tavernMilestones|tavernOutputBlueprint|tavernCharacterStats|tavernGroupRelations|tavernPhraseSnippets)/.test(id)) return 'tavern-workshop';
             if (/\/(presetCards)/.test(id)) return 'tavern-preset-cards';
             if (/\/(tavernLogitBias|tavernUiThemes|tavernApiBalance|tavernWorkspaceSnapshots|tavernPresetDiff|tavernMasterBundle|tavernSettingSearch|tavernCustomModels)\.ts$/.test(id)) return 'tavern-tools-settings';
             if (/\/(tavernWebScraper|tavernWikiScraper|tavernWorldbookBulkReplace|tavernWorldbookDedupe)\.ts$/.test(id)) return 'tavern-tools-worldbook';
@@ -58,11 +60,11 @@ export default defineConfig({
             if (/\/(tavernRichDocParser)/.test(id)) return 'tavern-rich-doc-parser';
             if (/\/(tavernImageGenerator|comfyUiImage|tavernImagePrompt)/.test(id)) return 'tavern-image-gen';
             if (/\/(tavernImageCaption|sceneAudio|tavernAudioAttachments|tavernTextAttachments|tavernExternalMedia|tavernTranslator|tavernSpeechCommands)/.test(id)) return 'tavern-media-ext';
-            if (/\/(hardwareLorebook|tavernChatBackups|tavernNotepad|tavernGroupChat|tavernObjectives|tavernMemoryBooks|tavernSceneTracker|tavernPersonaOverlay|tavernReasoningTemplates|tavernReplySuggestions|tavernSteppedThinking|tavernChatActions|messageFinder|tavernQuickReplies)/.test(id)) return 'tavern-features-ext';
+            if (/\/(tavernChatBackups|tavernNotepad|tavernGroupChat|tavernObjectives|tavernMemoryBooks|tavernSceneTracker|tavernPersonaOverlay|tavernReasoningTemplates|tavernReplySuggestions|tavernSteppedThinking|tavernChatActions|messageFinder|tavernQuickReplies)/.test(id)) return 'tavern-features-ext';
             if (/\/(tavernWorldbooks|tavernCardPrompt)\.ts$/.test(id)) return 'tavern-worldbooks';
             if (/\/(tavernJailbreak|tavernConnectionProfiles|tavernCardOverrides|tavernUtilityModel)\.ts$/.test(id)) return 'tavern-jailbreak';
             if (/\/(tavernSlashCommands)\.ts$/.test(id)) return 'tavern-slash-engine';
-            if (/\/(tavernHardwareDispatch|tavernShockTagBridge)\.ts$/.test(id)) return 'tavern-hardware-bridge';
+            if (/\/(hardwareLorebook|tavernHardwareDispatch|tavernShockTagBridge)\.ts$/.test(id)) return 'tavern-hardware-bridge';
             if (/\/(tavernRegexScripts)\.ts$/.test(id)) return 'tavern-regex-engine';
             if (/\/(tavernVariables|tavernSlashRuntimeLite|tavernMacros|tavernAuthorNote)\.ts$/.test(id)) return 'tavern-script-engine';
             if (/\/(tavernGeneration|tavernQualityGuard|tavernReplyLength)\.ts$/.test(id)) return 'tavern-generation-config';

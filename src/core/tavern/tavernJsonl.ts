@@ -4,12 +4,20 @@ import { normalizePersistentRegexRuleKeys } from './tavernRegexScripts';
 import { immersiveBodyText } from './immersiveEnvelope';
 import type { TavernCharacterCard } from './tavernTypes';
 
+export interface SillyTavernJsonlChatMetadata {
+  variables?: Record<string, string>;
+  notePrompt?: string;
+  noteDepth?: number;
+  noteInterval?: number;
+}
+
 export interface ParsedSillyTavernJsonl {
   messages: TavernStoredMessage[];
   headerMeta?: {
     userName?: string;
     charName?: string;
     createDate?: string;
+    chatMetadata?: SillyTavernJsonlChatMetadata;
   };
 }
 
@@ -106,10 +114,45 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       && typeof obj.mes !== 'string'
       && (typeof obj.user_name === 'string' || typeof obj.character_name === 'string' || obj.chat_metadata !== undefined)
     ) {
+      let chatMetadata: SillyTavernJsonlChatMetadata | undefined;
+      if (obj.chat_metadata && typeof obj.chat_metadata === 'object' && !Array.isArray(obj.chat_metadata)) {
+        const meta = obj.chat_metadata as Record<string, unknown>;
+        let variables: Record<string, string> | undefined;
+        if (meta.variables && typeof meta.variables === 'object' && !Array.isArray(meta.variables)) {
+          const cleanVars: Record<string, string> = {};
+          for (const [k, v] of Object.entries(meta.variables as Record<string, unknown>).slice(0, 120)) {
+            const key = String(k || '').trim().slice(0, 80);
+            if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+            if (v === undefined || v === null) continue;
+            cleanVars[key] = (typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 4_000);
+          }
+          if (Object.keys(cleanVars).length > 0) variables = cleanVars;
+        }
+        const notePrompt = typeof meta.note_prompt === 'string' && meta.note_prompt.trim()
+          ? meta.note_prompt.trim().slice(0, 4_000)
+          : undefined;
+        const rawNoteDepth = Number(meta.note_depth);
+        const noteDepth = meta.note_depth !== undefined && meta.note_depth !== null && meta.note_depth !== '' && Number.isFinite(rawNoteDepth)
+          ? Math.min(20, Math.max(0, Math.round(rawNoteDepth)))
+          : undefined;
+        const rawNoteInterval = Number(meta.note_interval);
+        const noteInterval = meta.note_interval !== undefined && meta.note_interval !== null && meta.note_interval !== '' && Number.isFinite(rawNoteInterval)
+          ? Math.min(20, Math.max(1, Math.round(rawNoteInterval)))
+          : undefined;
+        if (variables || notePrompt !== undefined || noteDepth !== undefined || noteInterval !== undefined) {
+          chatMetadata = {
+            ...(variables ? { variables } : {}),
+            ...(notePrompt !== undefined ? { notePrompt } : {}),
+            ...(noteDepth !== undefined ? { noteDepth } : {}),
+            ...(noteInterval !== undefined ? { noteInterval } : {}),
+          };
+        }
+      }
       headerMeta = {
         ...(typeof obj.user_name === 'string' && obj.user_name.trim() ? { userName: obj.user_name.trim().slice(0, 60) } : {}),
         ...(typeof obj.character_name === 'string' && obj.character_name.trim() ? { charName: obj.character_name.trim().slice(0, 100) } : {}),
         ...(typeof obj.create_date === 'string' && obj.create_date.trim() ? { createDate: obj.create_date.trim().slice(0, 80) } : {}),
+        ...(chatMetadata ? { chatMetadata } : {}),
       };
       continue;
     }
@@ -234,9 +277,18 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       : undefined;
     const resolvedUsage = normalizeMessageUsage(ext?.usage) ?? selectedMeta?.usage ?? topUsage;
     const parsedImageCaptions = normalizeTavernImageCaptions(extra?.image_captions, 4);
+    const rawTopName = typeof obj.name === 'string' ? obj.name.trim().slice(0, 60) : '';
+    const inferredGroupSpeaker = role === 'assistant'
+      && rawTopName
+      && (
+        Boolean(obj.force_avatar)
+        || Boolean(headerMeta?.charName && rawTopName.toLowerCase() !== headerMeta.charName.trim().toLowerCase())
+      )
+      ? rawTopName
+      : undefined;
     const parsedSpeakerName = typeof extra?.speaker_name === 'string' && extra.speaker_name.trim()
       ? extra.speaker_name.trim().slice(0, 60)
-      : undefined;
+      : inferredGroupSpeaker;
     const parsedEmotion = typeof extra?.emotion === 'string' && extra.emotion.trim()
       ? extra.emotion.trim() as TavernStoredMessage['emotion']
       : selectedMeta?.emotion;
@@ -286,6 +338,7 @@ export const exportSillyTavernJsonl = (
   card: Pick<TavernCharacterCard, 'name'>,
   userName: string,
   messages: TavernStoredMessage[],
+  chatMeta?: SillyTavernJsonlChatMetadata,
 ): string => {
   const safeUser = (userName || '旅人').trim();
   const safeChar = (card.name || 'Character').trim();
@@ -295,6 +348,10 @@ export const exportSillyTavernJsonl = (
     create_date: new Date().toISOString(),
     chat_metadata: {
       exported_from: 'yiciyuan_tavern',
+      ...(chatMeta?.variables && Object.keys(chatMeta.variables).length > 0 ? { variables: chatMeta.variables } : {}),
+      ...(chatMeta?.notePrompt !== undefined && chatMeta.notePrompt.trim() ? { note_prompt: chatMeta.notePrompt.trim() } : {}),
+      ...(chatMeta?.noteDepth !== undefined ? { note_depth: chatMeta.noteDepth } : {}),
+      ...(chatMeta?.noteInterval !== undefined ? { note_interval: chatMeta.noteInterval } : {}),
     },
   };
   const lines: string[] = [JSON.stringify(header)];

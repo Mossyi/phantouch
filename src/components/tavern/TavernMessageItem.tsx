@@ -63,6 +63,7 @@ export interface TavernMessageItemProps {
   msg: ChatMsg;
   isUser: boolean;
   messageSpeaker: TavernCharacterCard;
+  activeCostumeKey?: string;
   isGroupScene: boolean;
   isLocated: boolean;
   fontSize: number;
@@ -208,6 +209,7 @@ export const areTavernMessageItemPropsEqual = (
         || prev.messageSpeaker.expressions !== next.messageSpeaker.expressions
       )
     )
+    || prev.activeCostumeKey !== next.activeCostumeKey
     || prev.isGroupScene !== next.isGroupScene
     || prev.isLocated !== next.isLocated
     || prev.fontSize !== next.fontSize

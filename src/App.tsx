@@ -7,8 +7,8 @@ import { FloatingEmergencyStop } from './components/EmergencyStopBtn';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { ContractSurgeModal } from './components/ContractSurgeModal';
 import { OutputRefusalToast } from './components/OutputRefusalToast';
-import { FloatingPipWindow } from './components/FloatingPipWindow';
 import { GlobalUpdateChecker } from './components/GlobalUpdateChecker';
+const FloatingPipWindow = lazy(() => import('./components/FloatingPipWindow').then((module) => ({ default: module.FloatingPipWindow })));
 import { ensureAppBackListener, handleEscape } from './core/platform/overlayBack';
 import { createKeyboardViewportTracker, type ViewportOrientation } from './core/platform/viewportLayout';
 import { useBackLayer } from './components/tavern/useOverlayBack';
@@ -46,6 +46,7 @@ export const App: React.FC = () => {
   const contractState = useAppStore((state) => state.contractState);
   const edgingState = useAppStore((state) => state.edgingState);
   const heartRateState = useAppStore((state) => state.heartRateState);
+  const isFloatingPipOpen = useAppStore((state) => state.floatingWindowState.isOpen);
   const [tavernFullscreen, setTavernFullscreen] = React.useState<boolean>(() => isTavernFullscreenActive());
 
   React.useEffect(() => {
@@ -414,8 +415,12 @@ export const App: React.FC = () => {
         onExitFullscreen={() => setTavernFullscreenActive(false)}
       />
 
-      {/* 📱 极简画中画与赛博悬浮窗组件 */}
-      <FloatingPipWindow />
+      {/* 📱 极简画中画与赛博悬浮窗组件（按需懒加载） */}
+      {isFloatingPipOpen && (
+        <Suspense fallback={null}>
+          <FloatingPipWindow />
+        </Suspense>
+      )}
 
       {/* 🔄 全局更新检查：启动与回到前台时自动检查，不受当前页面影响 */}
       <GlobalUpdateChecker />

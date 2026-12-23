@@ -351,7 +351,7 @@ export const resolveCombinedWorldbookInjection = (
   sharedBooks: readonly TavernWorldbook[],
   messages: Array<{ role?: string; content: string }>,
   macroContext?: TavernMacroContext,
-  options?: TavernWorldbookInjectionOptions,
+  options?: TavernWorldbookInjectionOptions & { suppressPrimaryCardDepthPrompt?: boolean },
 ): {
   cardTopContext: string;
   sharedTopContext: string;
@@ -501,6 +501,7 @@ export const resolveCombinedWorldbookInjection = (
   for (const dpCard of depthPromptCards) {
     if (!dpCard?.id || seenDepthPromptCardIds.has(dpCard.id)) continue;
     seenDepthPromptCardIds.add(dpCard.id);
+    if (options?.suppressPrimaryCardDepthPrompt && dpCard.id === card.id) continue;
     if (dpCard.depthPrompt?.prompt?.trim()) {
       const expandedDepthPrompt = expandTavernMacros(dpCard.depthPrompt.prompt, {
         ...fullMacroCtx,

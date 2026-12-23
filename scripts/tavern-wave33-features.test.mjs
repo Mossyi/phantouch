@@ -130,7 +130,7 @@ test('Wave 33 #7, #8, #9: Lazy modal split, single-row thinking chip, chip bar f
   assert.ok(diagSrc.includes('data-shock-quick-presets="true"'));
   assert.ok(diagSrc.includes('handleQuickPreset'));
 
-  const cardsSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
+  const cardsSrc = ((fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsAuxModals.tsx'), 'utf8'));
   assert.ok(cardsSrc.includes('data-open-lifetime-stats="true"'));
   assert.ok(cardsSrc.includes('TavernLifetimeStatsModal'));
 

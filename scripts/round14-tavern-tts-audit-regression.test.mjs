@@ -124,7 +124,7 @@ test('Round14 #2: TavernChatTab + useTavernTts passes { force: true }, reads liv
 
   const segIdx = ttsHookSrc.indexOf('const speakSingleTavernSegment');
   assert.ok(segIdx > 0);
-  const segBlock = ttsHookSrc.slice(segIdx, segIdx + 1600);
+  const segBlock = ttsHookSrc.slice(segIdx, segIdx + 1900);
   assert.match(segBlock, /useAppStore\.getState\(\)\.safetyConfig/, 'speakSingleTavernSegment must read live safetyConfig');
   assert.match(segBlock, /resolveTavernBuiltInTtsKey\(store,\s*liveSafety\)/, 'must pass resolved TTS key (including Tavern Volcengine Ark Plan key)');
   assert.match(segBlock, /\{\s*force:\s*true\s*\}/, 'must pass { force: true } so voiceFeedback=false does not silence Tavern TTS');

@@ -29,7 +29,9 @@ import {
 import type { TavernCharacterCard, TavernGroupScene, TavernPlayerProfile } from './tavernTypes';
 import type { TavernMemoryState } from './tavernMemory';
 import {
+  archiveBranchSnapshot,
   loadBranchLibraryAsync,
+  mergeImportedBranchLibrary,
   normalizeBranchLibrary,
   reconcileBranchLibrary,
   replaceActiveBranchMemory,
@@ -1385,7 +1387,7 @@ export const pullTavernDataFromNas = async (
               continue;
             }
             const existing = store.getCards().find((c) => c.id === remoteCard.id);
-            if (!existing || mode === 'overwrite' || Number(remoteCard.lastChattedAt || 0) >= Number(existing.lastChattedAt || 0)) {
+            if (!existing || mode === 'overwrite' || Number(remoteCard.lastChattedAt || 0) > Number(existing.lastChattedAt || 0)) {
               if (!await store.upsertCardFromSyncAsync(remoteCard)) throw new Error('角色卡未能落盘');
               result.cardsRestored += 1;
               restoredKeys.add(key);
@@ -1421,13 +1423,21 @@ export const pullTavernDataFromNas = async (
               || equalLengthNewer;
             if (blockedByDelete()) { result.skipped += 1; continue; }
             if (shouldApply) {
+              const localBranch = await loadBranchLibraryAsync(item.id, store.getMemory(item.id), localMessages ?? []);
               if (
                 localMessages
                 && localMessages.length > 0
                 && !areTavernMessagesPrefixOf(localMessages, remoteSession.messages)
               ) {
                 try {
-                  const savedBackup = await saveTavernAutoBackupAsync(item.id, '云同步冲突自动留存', localMessages);
+                  const localBranchSnapshot = archiveBranchSnapshot(localBranch, localMessages);
+                  const savedBackup = await saveTavernAutoBackupAsync(
+                    item.id,
+                    '云同步冲突自动留存',
+                    localMessages,
+                    localBranch.activeSessionId,
+                    localBranchSnapshot,
+                  );
                   if (savedBackup) result.conflictsPreserved += 1;
                 } catch {}
               }
@@ -1439,7 +1449,10 @@ export const pullTavernDataFromNas = async (
                 ? normalizeBranchLibrary(remoteSession.branchLibrary)
                 : null;
               if (normalizedRemoteBranch) {
-                if (!await saveBranchLibraryAsync(item.id, reconcileBranchLibrary(normalizedRemoteBranch, remoteSession.messages), 'remote')) throw new Error('分支库未能落盘');
+                const branchToSave = mode === 'merge'
+                  ? mergeImportedBranchLibrary(normalizedRemoteBranch, localBranch)
+                  : normalizedRemoteBranch;
+                if (!await saveBranchLibraryAsync(item.id, reconcileBranchLibrary(branchToSave, remoteSession.messages), 'remote')) throw new Error('分支库未能落盘');
               }
               if (remoteSession.memory) {
                 runWithoutSyncEcho(() => store.saveMemory(item.id, remoteSession.memory));

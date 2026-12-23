@@ -78,6 +78,7 @@ export const useTavernTts = ({
   getTtsSpeechOptions,
 }: UseTavernTtsParams) => {
   const activeSegmentsRef = useRef<Set<symbol>>(new Set());
+  const skipSeqRef = useRef(0);
   const prefetchAbortRef = useRef<AbortController | null>(null);
   const [isTtsSpeaking, setIsTtsSpeaking] = useState(false);
   const [ttsProgress, setTtsProgress] = useState<TavernTtsQueueProgress | null>(null);
@@ -89,6 +90,7 @@ export const useTavernTts = ({
     voiceOverride?: VoiceConfig,
   ) => {
     const seq = ttsSequenceRef.current;
+    const skipSeq = skipSeqRef.current;
     const token = Symbol('tts');
     activeSegmentsRef.current.add(token);
     setIsTtsSpeaking(true);
@@ -101,12 +103,13 @@ export const useTavernTts = ({
           try {
             const played = await speakWithCustomTts(text, customCfg, undefined, rate);
             if (played || ttsSequenceRef.current !== seq) return;
+            if (skipSeqRef.current !== skipSeq) return;
           } catch {
-            if (ttsSequenceRef.current !== seq) return;
+            if (ttsSequenceRef.current !== seq || skipSeqRef.current !== skipSeq) return;
           }
         }
       }
-      if (ttsSequenceRef.current !== seq) return;
+      if (ttsSequenceRef.current !== seq || skipSeqRef.current !== skipSeq) return;
       const liveSafety = useAppStore.getState().safetyConfig;
       const baseVoice = resolveEffectiveTavernTtsVoice(speaker, gen, liveSafety.ttsEngine, voiceOverride);
       const tuned = rate !== 1 ? { ...baseVoice, rate: Math.max(0.5, Math.min(2, (baseVoice.rate || 1) * rate)) } : baseVoice;
@@ -212,6 +215,7 @@ export const useTavernTts = ({
   }, [getTtsSpeechOptions, speakSingleTavernSegment, store, ttsSequenceRef]);
 
   const skipCurrentTtsSegment = useCallback(() => {
+    skipSeqRef.current += 1;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
   }, []);

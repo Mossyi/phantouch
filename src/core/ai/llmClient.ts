@@ -148,6 +148,20 @@ const parseRetryAfterHeaderMs = (headers?: Headers | null): number | undefined =
   return undefined;
 };
 
+export const isOpenAiReasoningSamplingLockedForRequest = (
+  rawUrl: string,
+  model?: string,
+  reasoningEffort?: string,
+): boolean => {
+  if (!/(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl)) return false;
+  const trimmedModel = (model || '').trim();
+  const hasActiveEffort = Boolean(reasoningEffort && reasoningEffort !== 'none');
+  return (
+    /^(?:o1|o3|o4)(?:[-_.]|$)/i.test(trimmedModel)
+    || (hasActiveEffort && /^(?:gpt-5|gpt-6)(?:[-_.]|$)/i.test(trimmedModel))
+  );
+};
+
 export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmUsageStats | undefined => {
   if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) return undefined;
   const u = rawUsage as Record<string, any>;
@@ -1956,11 +1970,7 @@ export class LLMClient {
     const isOfficialOpenAiEndpoint = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
     const isArkPlanResponses = isVolcengineArkPlanApiBaseUrl(rawUrl);
     const isOpenAiMaxCompletionModel = isOfficialOpenAiEndpoint && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim());
-    const hasActiveReasoningEffort = Boolean(this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none');
-    const isOpenAiReasoningSamplingLocked = isOfficialOpenAiEndpoint && (
-      /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim())
-      || (hasActiveReasoningEffort && /^(?:gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim()))
-    );
+    const isOpenAiReasoningSamplingLocked = isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
     let useMaxCompletionTokens = !useResponsesApi && !compiledInstruct && isOpenAiMaxCompletionModel;
     let includeTemperature = !(useResponsesApi && isArkPlanResponses) && !isOpenAiReasoningSamplingLocked;
     let includeTopP = !(useResponsesApi && isArkPlanResponses) && includeTemperature;
@@ -2408,7 +2418,7 @@ export class LLMClient {
     const isOfficialOpenAiStream = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
     const isStreamMaxCompletionModel = isOfficialOpenAiStream && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim());
     let useMaxCompletionTokens = !compiledInstruct && isStreamMaxCompletionModel;
-    let includeTemperature = !(isStreamMaxCompletionModel && /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim()));
+    let includeTemperature = !isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
     let includeTopP = includeTemperature;
     let swappedMaxCompletionTokens = false;
     let droppedTemperature = false;
@@ -2741,12 +2751,8 @@ export class LLMClient {
     const isArkPlanStreamResp = isVolcengineArkPlanApiBaseUrl(rawUrl);
     const isOfficialOpenAiStreamResp = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
     const hasStreamReasoningEffort = Boolean(this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none');
-    const isStreamResponsesReasoningLocked = isArkPlanStreamResp || (
-      isOfficialOpenAiStreamResp && (
-        /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim())
-        || (hasStreamReasoningEffort && /^(?:gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim()))
-      )
-    );
+    const isStreamResponsesReasoningLocked = isArkPlanStreamResp
+      || isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
     const streamResponsesReasoning = hasStreamReasoningEffort
       ? {
           effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort,
