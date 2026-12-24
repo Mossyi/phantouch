@@ -267,7 +267,8 @@ test('Wave 47.7: UI wiring, CardsTab AND/OR + Untagged, 6th lazy-split & invaria
   const msgSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   const groupSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernGroupChatModal.tsx'), 'utf8');
   const personaSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernPlayerPresetsTab.tsx'), 'utf8');
-  const jbSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernJailbreakEditor.tsx'), 'utf8');
+  const jbSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernJailbreakEditor.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernJailbreakAuxPanels.tsx'), 'utf8');
 
   // Strict forbidden substring invariant
   assert.equal(chatSrc.includes('\u597d\u611f'), false, 'TavernChatTab must never contain forbidden substring');

@@ -327,10 +327,12 @@ export interface TavernSlashScriptHost {
     action: 'disable' | 'enable' | 'trigger';
     memberQuery: string;
   }) => Promise<string> | string;
-  /** Wave 44 `/note-depth` & `/note-pos`：作者注释深度与位置动态调节 */
+  /** Wave 44/67 `/note-depth` `/note-pos` `/note-freq` `/note-role`：作者注释深度、位置、频率与角色动态调节 */
   setAuthorNotePlacement?: (patch: {
     depth?: number;
     position?: 'in_chat' | 'before_scenario' | 'after_scenario';
+    frequency?: number;
+    role?: 'system' | 'user' | 'assistant';
   }) => string;
   /** Wave 44 `/getchatname` & `/renamechat`：查询或重命名当前会话/存档标题 */
   manageChatNameOp?: (op: { action: 'get' | 'rename'; title?: string }) => Promise<string> | string;
@@ -1504,7 +1506,8 @@ const runPipelineSegments = async (
       }
 
       case 'gen':
-      case 'genraw': {
+      case 'genraw':
+      case 'genquiet': {
         const { named, positional } = parseNamedArgsAndRest(arg, new Set(['system', 'prefill', 'stop', 'length', 'as', 'lock', 'instruct', 'quiet']));
         const prompt = stripSurroundingQuotes(positional) || state.pipe;
         if (!prompt || !host.generateQuiet) {
@@ -3347,6 +3350,58 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'note-freq': {
+        const rawFreq = Number(stripSurroundingQuotes(arg || state.pipe || '').trim());
+        if (!Number.isFinite(rawFreq) || rawFreq < 1 || rawFreq > 20) {
+          host.notice('用法：/note-freq <1..20 的整数>');
+        } else if (host.setAuthorNotePlacement) {
+          const res = host.setAuthorNotePlacement({ frequency: Math.round(rawFreq) });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /note-freq');
+        }
+        break;
+      }
+
+      case 'note-role': {
+        const rawRole = stripSurroundingQuotes(arg || state.pipe || '').trim().toLowerCase();
+        const mappedRole: 'system' | 'user' | 'assistant' | null =
+          rawRole === 'system' || rawRole === 'sys'
+            ? 'system'
+            : rawRole === 'user'
+              ? 'user'
+              : rawRole === 'assistant' || rawRole === 'char' || rawRole === 'ai'
+                ? 'assistant'
+                : null;
+        if (!mappedRole) {
+          host.notice('用法：/note-role <system|user|assistant>');
+        } else if (host.setAuthorNotePlacement) {
+          const res = host.setAuthorNotePlacement({ role: mappedRole });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /note-role');
+        }
+        break;
+      }
+
+      case 'chat-jump': {
+        const rawTarget = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        const rawFloor = Number(rawTarget.replace(/^#/, ''));
+        const isKeyword = /^(?:top|first|bottom|last|顶部|开头|底部|末尾)$/i.test(rawTarget);
+        if (!rawTarget || (!isKeyword && (!Number.isFinite(rawFloor) || !Number.isInteger(rawFloor) || rawFloor === 0))) {
+          host.notice('用法：/chat-jump <楼层号（1 起，支持负数倒数或 top/bottom）>');
+        } else if (host.jumpToFloor) {
+          const res = host.jumpToFloor(isKeyword ? rawTarget : String(rawFloor));
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /chat-jump');
+        }
+        break;
+      }
+
       case 'getchatname': {
         if (host.manageChatNameOp) {
           const res = await host.manageChatNameOp({ action: 'get' });
@@ -3997,6 +4052,21 @@ const runPipelineSegments = async (
         const source = stripSurroundingQuotes(arg || state.pipe || '');
         const match = source.match(/^[\s\S]*?(?:[.!?。！？]+|\r?\n)\s*/);
         const trimmed = match ? source.slice(match[0].length) : source;
+        state.pipe = trimmed;
+        if (isStandaloneSingle && trimmed) host.notice(trimmed.slice(0, 140));
+        break;
+      }
+
+      case 'trimend': {
+        // ST 1.20 `/trimend`：裁去末尾不完整半句，保留至最后一个完整句末标点或换行符
+        const source = stripSurroundingQuotes(arg || state.pipe || '');
+        let lastEnd = -1;
+        const termRe = /[.!?。！？]+["”’」』）)]?|\r?\n/g;
+        let m: RegExpExecArray | null;
+        while ((m = termRe.exec(source)) !== null) {
+          lastEnd = m.index + m[0].length;
+        }
+        const trimmed = lastEnd > 0 ? source.slice(0, lastEnd).trimEnd() : source;
         state.pipe = trimmed;
         if (isStandaloneSingle && trimmed) host.notice(trimmed.slice(0, 140));
         break;

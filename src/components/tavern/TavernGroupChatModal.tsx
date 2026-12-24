@@ -111,7 +111,7 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
           </div>
         </div>
 
-        <div className="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+        <div data-allow-scroll="true" className="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
           {allGroupTags.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 pb-1">
               <span className="text-[9px] font-bold text-slate-500">标签筛选:</span>

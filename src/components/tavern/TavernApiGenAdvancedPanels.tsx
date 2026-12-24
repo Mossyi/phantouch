@@ -123,6 +123,11 @@ export const TavernApiGenAdvancedPanels: React.FC<TavernApiGenAdvancedPanelsProp
                             onChange={async (e) => {
                               const file = e.target.files?.[0];
                               if (!file) return;
+                              if (file.size > 10_485_760) {
+                                e.target.value = '';
+                                setMasterBundleNotice('❌ 组合包文件超过 10 MB 上限，无法导入');
+                                return;
+                              }
                               try {
                                 const text = await file.text();
                                 const parsed = parseTavernMasterBundle(text);

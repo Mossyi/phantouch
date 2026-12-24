@@ -57,7 +57,7 @@ export const TavernCaptionRefineModal: React.FC<TavernCaptionRefineModalProps> =
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+        <div data-allow-scroll="true" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           <p className="text-[10.5px] leading-relaxed text-slate-500">
             AI 已提取画面描述。你可以在此微调人物动作、场景细节或衣着文字，确认后将写入本条消息的识图记忆并同步给模型上下文。
           </p>

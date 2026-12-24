@@ -250,7 +250,7 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
           )}
         </header>
 
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+        <div data-allow-scroll="true" className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
           {visibleArchives.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-pink-200 p-7 text-center text-[11px] text-slate-500">
               {archives.length === 0 ? '还没有存档，可先保存当前会话。' : selectedArchiveTag ? `没有带 #${selectedArchiveTag} 标签的存档。` : '没有找到匹配的标题或消息。'}
@@ -457,7 +457,7 @@ export const TavernCardExtractionModal: React.FC<TavernCardExtractionModalProps>
           <button type="button" onClick={onClose} aria-label="关闭对话角色卡生成" className="rounded-xl p-2 text-slate-500 hover:bg-pink-50 hover:text-pink-600"><X className="h-4 w-4" /></button>
         </header>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+        <div data-allow-scroll="true" className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
           <div className="flex items-center justify-between text-[10px]">
             <span className="font-bold text-slate-600">选择对话素材</span>
             <span className="rounded-full bg-pink-50 px-2 py-1 font-bold text-pink-600">已选 {selectedIds.length}/12</span>

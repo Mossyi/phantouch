@@ -382,7 +382,7 @@ test('Items #6-panels & #9: Cards, Worldbooks, Jailbreak, ApiTab & TavernView er
   assert.match(wbSrc, /filteredSelectedEntries\.slice\(0,\s*visibleEntryLimit\)/);
   assert.match(wbSrc, /transferEntryId === entry\.id/);
 
-  const jbSrc = readSrc('src/components/tavern/TavernJailbreakEditor.tsx');
+  const jbSrc = readSrc('src/components/tavern/TavernJailbreakEditor.tsx') + '\n' + readSrc('src/components/tavern/TavernJailbreakAuxPanels.tsx');
   assert.doesNotMatch(jbSrc, /const \[showPresetDiff/);
   assert.match(jbSrc, /computeJailbreakPresetDiff\(resolvedBase,\s*activePreset\)/);
 

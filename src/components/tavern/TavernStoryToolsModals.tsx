@@ -13,6 +13,7 @@ import { MAX_RELATIONS_PER_SCENE, TAVERN_RELATION_ATTITUDE_LABELS, type TavernGr
 import { deleteCustomPhraseSnippet, listAllPhraseSnippets, saveCustomPhraseSnippet } from '../../core/tavern/tavernPhraseSnippets';
 import type { TavernStoryChoice } from '../../core/tavern/tavernStoryChoices';
 import { exportImageDataUrlWithResult, exportTextFileWithResult } from '../../core/ui/exportFile';
+import { isNonComposingEnter } from '../../utils/ime';
 
 // ============================================================
 // 22. ST `Repetition-Inspector` & `SloppySeconds` 防套话与复读体检面板
@@ -1536,7 +1537,7 @@ export const TavernCommandPaletteModal: React.FC<TavernCommandPaletteModalProps>
                 setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
                 return;
               }
-              if (e.key === 'Enter' && clampedActiveIndex >= 0 && filtered[clampedActiveIndex]) {
+              if (isNonComposingEnter(e) && clampedActiveIndex >= 0 && filtered[clampedActiveIndex]) {
                 e.preventDefault();
                 const picked = filtered[clampedActiveIndex];
                 onClose();

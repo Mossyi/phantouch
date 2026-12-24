@@ -209,12 +209,29 @@ export const saveInstalledStExtensions = (
   options?: { silent?: boolean },
 ): boolean => {
   try {
+    const previous = loadInstalledStExtensions();
     const normalized = extensions
       .slice(0, MAX_ST_EXTENSIONS)
       .map((item, idx) => normalizeInstalledStExtension(item, idx))
       .filter((item): item is InstalledStExtension => Boolean(item));
     const res = writeLargeTavernValue(ST_EXTENSION_STORAGE_KEY, JSON.stringify(normalized));
     const ok = res.persisted || res.offloadedToIdb;
+    if (ok) {
+      // Wave 67 (ST staging ecabc951 对齐): 删除或禁用插件时即时清理残留的注入提示词与错误日志
+      const nextById = new Map(normalized.map((item) => [item.id, item]));
+      for (const prev of previous) {
+        const next = nextById.get(prev.id);
+        if (!next) {
+          clearStExtensionPromptsFor(prev.id);
+          clearStExtensionRuntimeErrors(prev.id);
+        } else if (!next.enabled) {
+          clearStExtensionPromptsFor(prev.id);
+        }
+      }
+      for (const item of normalized) {
+        if (!item.enabled) clearStExtensionPromptsFor(item.id);
+      }
+    }
     if (ok && !options?.silent && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
       try {
         window.dispatchEvent(new CustomEvent(TAVERN_ST_EXTENSIONS_CHANGED_EVENT));
@@ -231,7 +248,7 @@ export const saveInstalledStExtensions = (
  * 使其在隔离沙盒中直接绑定到我们的 ST 兼容 Shim 对象。
  */
 export const rewriteStExtensionImports = (source: string): string => {
-  const stRelativePattern = /^([ \t]*)import\s+((?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^};]*\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[^};]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?))\s+from\s+['"]((?:\.\.\/)+(?:script|extensions|world-info|popup|utils|power-user|macros|slash-commands\/[a-zA-Z0-9_-]+)\.js)['"]\s*;?/gm;
+  const stRelativePattern = /^([ \t]*)import\s+((?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^};]*\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[^};]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?))\s+from\s+['"]((?:\.\.\/)+(?:script|extensions|world-info|popup|utils|power-user|variables|chats|group-chats|openai|textgen-settings|st-context|RossAscends-mods|macros(?:\/[a-zA-Z0-9_-]+)?|slash-commands\/[a-zA-Z0-9_-]+)\.js)['"]\s*;?/gm;
   return source.replace(stRelativePattern, (_full, indent: string, clause: string) => {
     const trimmedClause = clause.trim();
     if (trimmedClause.startsWith('{') && trimmedClause.endsWith('}')) {

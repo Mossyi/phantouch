@@ -102,16 +102,24 @@ export const TavernApiAppearanceSection: React.FC<TavernApiAppearanceSectionProp
                   const file = e.target.files?.[0];
                   e.target.value = '';
                   if (!file) return;
-                  const text = await file.text();
-                  const parsed = parseTavernUiThemeJson(text);
-                  if (!parsed.theme) {
-                    setUiThemeNotice({ ok: false, message: parsed.error || '主题导入失败' });
+                  if (file.size > 1_048_576) {
+                    setUiThemeNotice({ ok: false, message: '主题 JSON 文件超过 1 MB 上限，无法导入' });
                     return;
                   }
-                  const nextGen = applyTavernUiThemeToGeneration(generationConfig, parsed.theme);
-                  setGenerationConfig(nextGen);
-                  onSaveGenerationImmediate(nextGen);
-                  setUiThemeNotice({ ok: true, message: `已应用导入主题「${parsed.theme.name}」` });
+                  try {
+                    const text = await file.text();
+                    const parsed = parseTavernUiThemeJson(text);
+                    if (!parsed.theme) {
+                      setUiThemeNotice({ ok: false, message: parsed.error || '主题导入失败' });
+                      return;
+                    }
+                    const nextGen = applyTavernUiThemeToGeneration(generationConfig, parsed.theme);
+                    setGenerationConfig(nextGen);
+                    onSaveGenerationImmediate(nextGen);
+                    setUiThemeNotice({ ok: true, message: `已应用导入主题「${parsed.theme.name}」` });
+                  } catch {
+                    setUiThemeNotice({ ok: false, message: '读取主题文件失败' });
+                  }
                 }}
               />
             </label>

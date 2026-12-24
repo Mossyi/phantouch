@@ -326,6 +326,11 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/times', insertText: '/times 3 /roll 1d6', description: '循环执行子命令（1..10 次）' },
   { kind: 'command', token: '/speak', insertText: '/speak ', description: '调用当前角色语音朗读文本' },
   { kind: 'command', token: '/popup', insertText: '/popup ', description: '弹出文本提示' },
+  { kind: 'command', token: '/trimend', insertText: '/trimend ', description: 'ST 1.20 裁去末尾不完整半句，保留至最后完整句末标点' },
+  { kind: 'command', token: '/genquiet', insertText: '/genquiet ', description: 'ST 1.20 静默后台生成并送入管道（不入聊）' },
+  { kind: 'command', token: '/note-freq', insertText: '/note-freq 2', description: 'ST 1.20 动态设置作者注释注入频率（每 1..20 轮）' },
+  { kind: 'command', token: '/note-role', insertText: '/note-role system', description: 'ST 1.20 动态切换作者注释注入角色（system/user/assistant）' },
+  { kind: 'command', token: '/chat-jump', insertText: '/chat-jump 1', description: 'ST 1.20 滚动并高亮定位至指定对话楼层（支持负数倒数）' },
   { kind: 'command', token: '/help', insertText: '/help', description: '查看全部斜杠命令说明' },
 ];
 

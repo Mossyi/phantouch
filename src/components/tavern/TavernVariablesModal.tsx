@@ -358,7 +358,7 @@ export const TavernVariablesModal: React.FC<TavernVariablesModalProps> = ({
                       className="mt-2 w-full resize-y rounded-xl border border-violet-200 bg-slate-50/70 p-2 font-mono text-xs text-slate-800 outline-none focus:border-violet-400 focus:bg-white"
                     />
                   ) : (
-                    <p className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-700">
+                    <p data-allow-scroll="true" className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-700">
                       {formatDisplayVariableValue(val)}
                     </p>
                   )}

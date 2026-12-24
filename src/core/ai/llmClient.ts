@@ -20,8 +20,10 @@ import {
   extractOpenAiCitations,
   extractOpenAiInlineImages,
   extractOpenAiLogprobs,
+  isClaude5SamplingLockedModel,
   isKoboldNativeEndpoint,
   normalizeLlmFinishReason,
+  parseRetryAfterHeaderMs,
   sanitizeApiKeyForHeader,
   stripConflictingHeaders,
   type CustomRequestMacroContext,
@@ -135,17 +137,28 @@ interface LlmCallRuntimeContext {
   onReasoningDelta?: (fullReasoning: string) => void;
 }
 
-const parseRetryAfterHeaderMs = (headers?: Headers | null): number | undefined => {
-  const raw = headers?.get?.('retry-after')?.trim();
-  if (!raw) return undefined;
-  if (/^\d+(?:\.\d+)?$/.test(raw)) {
-    return Math.min(10_000, Math.max(0, Math.round(Number(raw) * 1000)));
-  }
-  const dateMs = Date.parse(raw);
-  if (Number.isFinite(dateMs)) {
-    return Math.min(10_000, Math.max(0, dateMs - Date.now()));
-  }
-  return undefined;
+export const isOpenAiMaxCompletionModelForRequest = (rawUrl: string, model?: string): boolean => {
+  if (!/(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl)) return false;
+  const trimmedModel = (model || '').trim();
+  if (/^(?:openai\/)?(?:o1|o3|o4)(?:[-_.]|$)/i.test(trimmedModel)) return true;
+  const gptMajor = /^(?:openai\/)?gpt-(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(trimmedModel)?.[1];
+  return gptMajor !== undefined && Number(gptMajor) >= 5;
+};
+
+export const resolveOpenAiReasoningEffortForModel = (
+  rawUrl: string,
+  model?: string,
+  reasoningEffort?: LlmReasoningEffort,
+  forResponsesApi = false,
+): string | undefined => {
+  if (!reasoningEffort || reasoningEffort === 'none') return undefined;
+  const isOfficialOpenAi = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
+  if (!isOfficialOpenAi || reasoningEffort !== 'max') return reasoningEffort;
+  const trimmedModel = (model || '').trim();
+  const gptMajor = /^(?:openai\/)?gpt-(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(trimmedModel)?.[1];
+  if (forResponsesApi || (gptMajor !== undefined && Number(gptMajor) >= 6)) return 'max';
+  if (/^(?:openai\/)?gpt-5\.6(?:[-_.]|$)/i.test(trimmedModel)) return 'xhigh';
+  return 'high';
 };
 
 export const isOpenAiReasoningSamplingLockedForRequest = (
@@ -153,13 +166,16 @@ export const isOpenAiReasoningSamplingLockedForRequest = (
   model?: string,
   reasoningEffort?: string,
 ): boolean => {
-  if (!/(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl)) return false;
   const trimmedModel = (model || '').trim();
+  // ST 1.20.1+ openai.js:3158: Claude 5 / Fable 移除采样参数，跨直连与中转均禁止发送
+  if (isClaude5SamplingLockedModel(trimmedModel)) return true;
+  if (!/(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl)) return false;
   const hasActiveEffort = Boolean(reasoningEffort && reasoningEffort !== 'none');
-  return (
-    /^(?:o1|o3|o4)(?:[-_.]|$)/i.test(trimmedModel)
-    || (hasActiveEffort && /^(?:gpt-5|gpt-6)(?:[-_.]|$)/i.test(trimmedModel))
-  );
+  if (/^(?:openai\/)?(?:o1|o3|o4)(?:[-_.]|$)/i.test(trimmedModel)) return true;
+  // ST 1.20.1+ openai.js:3145: gpt-6-astra / gpt-6.1-sol 始终锁定采样参数
+  if (/(?:^|\/)(?:gpt-6-astra|gpt-6\.1-sol)(?:[-_.]|$)/i.test(trimmedModel)) return true;
+  const gptMajor = /^(?:openai\/)?gpt-(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(trimmedModel)?.[1];
+  return hasActiveEffort && gptMajor !== undefined && Number(gptMajor) >= 5;
 };
 
 export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmUsageStats | undefined => {
@@ -407,7 +423,10 @@ export const buildAdvancedOpenAiSamplerBody = (
   gen: LlmGenerationOptions,
   baseUrl = '',
   macroCtx?: CustomRequestMacroContext,
+  model?: string,
 ): Record<string, unknown> => {
+  const effectiveModel = model || macroCtx?.model;
+  const isClaude5Locked = isClaude5SamplingLockedModel(effectiveModel);
   const isOpenRouter = /openrouter\.ai/i.test(baseUrl);
   const openRouterProviderBlock: Record<string, unknown> = {};
   if (gen.openRouterProviders && gen.openRouterProviders.length > 0) {
@@ -448,14 +467,15 @@ export const buildAdvancedOpenAiSamplerBody = (
         Object.entries(rawExpandedCustomBody).filter(([k]) => !['model', 'messages', 'contents', 'prompt', 'input', 'stream'].includes(k)),
       )
     : undefined;
+  const resolvedChatEffort = !isOpenRouter
+    ? resolveOpenAiReasoningEffortForModel(baseUrl, effectiveModel, gen.reasoningEffort, false)
+    : undefined;
   return mergeCustomBodyOverrides({
     ...openRouterExtras,
     ...openAiPromptCacheExtras,
-    ...(!isOpenRouter && gen.reasoningEffort && gen.reasoningEffort !== 'none'
-      ? { reasoning_effort: isOfficialOpenAi && gen.reasoningEffort === 'max' ? 'high' : gen.reasoningEffort }
-      : {}),
+    ...(resolvedChatEffort ? { reasoning_effort: resolvedChatEffort } : {}),
     ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
-  ...(typeof gen.topK === 'number' ? { top_k: gen.topK } : {}),
+  ...(!isClaude5Locked && typeof gen.topK === 'number' ? { top_k: gen.topK } : {}),
   ...(typeof gen.minP === 'number' ? { min_p: gen.minP } : {}),
   ...(typeof gen.repetitionPenalty === 'number' ? { repetition_penalty: gen.repetitionPenalty } : {}),
   ...(typeof gen.seed === 'number' ? { seed: gen.seed } : {}),
@@ -1958,7 +1978,10 @@ export class LLMClient {
       ...expandedCustomHeaders,
       ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
     };
-    const penalties: Partial<Record<PenaltyParameterKey, number>> = useResponsesApi ? {} : { ...samplingPenaltyFields(this.generation) };
+    const isClaude5Locked = isClaude5SamplingLockedModel(this.config.model);
+    const penalties: Partial<Record<PenaltyParameterKey, number>> = (useResponsesApi || isClaude5Locked)
+      ? {}
+      : { ...samplingPenaltyFields(this.generation) };
     let activeStop = useResponsesApi
       ? []
       : [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
@@ -1967,9 +1990,8 @@ export class LLMClient {
       ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
       ...(callCtx.customTools || []).filter((t) => !hwNames || !hwNames.has(String((t as any)?.function?.name || ''))),
     ];
-    const isOfficialOpenAiEndpoint = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
     const isArkPlanResponses = isVolcengineArkPlanApiBaseUrl(rawUrl);
-    const isOpenAiMaxCompletionModel = isOfficialOpenAiEndpoint && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim());
+    const isOpenAiMaxCompletionModel = isOpenAiMaxCompletionModelForRequest(rawUrl, this.config.model);
     const isOpenAiReasoningSamplingLocked = isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
     let useMaxCompletionTokens = !useResponsesApi && !compiledInstruct && isOpenAiMaxCompletionModel;
     let includeTemperature = !(useResponsesApi && isArkPlanResponses) && !isOpenAiReasoningSamplingLocked;
@@ -1995,7 +2017,7 @@ export class LLMClient {
     let resp: Response | null = null;
     while (resp === null || !resp.ok) {
       const extraBody: Record<string, unknown> = includeExtraParams
-        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
+        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext, this.config.model)
         : {};
       const openRouterCached = includeOpenRouterCache
         ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl, this.generation.cachingAtDepth)
@@ -2016,9 +2038,10 @@ export class LLMClient {
         ...(useResponsesApi && includeWebSearch ? [{ type: 'web_search_preview' }] : []),
       ];
       const isOfficialOpenAiResp = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
-      const responsesReasoning = this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'
+      const resolvedRespEffort = resolveOpenAiReasoningEffortForModel(rawUrl, this.config.model, this.generation.reasoningEffort, true);
+      const responsesReasoning = resolvedRespEffort
         ? {
-            effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort,
+            effort: resolvedRespEffort,
             ...(isOfficialOpenAiResp ? { summary: 'auto' } : {}),
           }
         : undefined;
@@ -2413,10 +2436,10 @@ export class LLMClient {
       ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
       ...(callCtx.customTools || []).filter((t) => !hwNames || !hwNames.has(String((t as any)?.function?.name || ''))),
     ];
-    const penalties: Partial<Record<PenaltyParameterKey, number>> = { ...samplingPenaltyFields(this.generation) };
+    const isClaude5StreamLocked = isClaude5SamplingLockedModel(this.config.model);
+    const penalties: Partial<Record<PenaltyParameterKey, number>> = isClaude5StreamLocked ? {} : { ...samplingPenaltyFields(this.generation) };
     let activeStop = [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
-    const isOfficialOpenAiStream = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
-    const isStreamMaxCompletionModel = isOfficialOpenAiStream && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim());
+    const isStreamMaxCompletionModel = isOpenAiMaxCompletionModelForRequest(rawUrl, this.config.model);
     let useMaxCompletionTokens = !compiledInstruct && isStreamMaxCompletionModel;
     let includeTemperature = !isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
     let includeTopP = includeTemperature;
@@ -2443,7 +2466,7 @@ export class LLMClient {
       sse = createSseParser(consumeEvent);
       streamError = '';
       const extraBody: Record<string, unknown> = includeExtraParams
-        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
+        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext, this.config.model)
         : {};
       const openRouterCached = includeOpenRouterCache
         ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl, this.generation.cachingAtDepth)
@@ -2753,9 +2776,10 @@ export class LLMClient {
     const hasStreamReasoningEffort = Boolean(this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none');
     const isStreamResponsesReasoningLocked = isArkPlanStreamResp
       || isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
-    const streamResponsesReasoning = hasStreamReasoningEffort
+    const resolvedStreamRespEffort = resolveOpenAiReasoningEffortForModel(rawUrl, this.config.model, this.generation.reasoningEffort, true);
+    const streamResponsesReasoning = resolvedStreamRespEffort
       ? {
-          effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort,
+          effort: resolvedStreamRespEffort,
           ...(isOfficialOpenAiStreamResp ? { summary: 'auto' } : {}),
         }
       : undefined;

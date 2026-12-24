@@ -1658,7 +1658,7 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-slate-700">
+        <div data-allow-scroll="true" className="flex-1 space-y-3 overflow-y-auto p-4 text-slate-700">
           {/* 1. 6 种取景模式 */}
           <div className="space-y-1.5">
             <div className="text-[10.5px] font-black text-slate-700">1. 选择取景模式</div>

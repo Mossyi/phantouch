@@ -556,7 +556,7 @@ export const TavernGuidedRegenModal: React.FC<TavernGuidedRegenModalProps> = ({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
+        <div data-allow-scroll="true" className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
           <p className="text-[10.5px] leading-relaxed text-slate-500">
             输入临时导演指引重新生成本楼候选（不会插入额外玩家气泡，原有回复会保留在 Swipe 候选中随时切换）。
           </p>

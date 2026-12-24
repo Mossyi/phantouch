@@ -9,6 +9,22 @@ export type LlmApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completio
 export type LlmReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type LlmFinishReason = 'stop' | 'length' | 'content_filter' | 'tool_calls';
 
+export const isClaude5SamplingLockedModel = (model?: string): boolean =>
+  /claude-(?:fable|opus-5|sonnet-5|haiku-5)/i.test(String(model || '').trim());
+
+export const parseRetryAfterHeaderMs = (headers?: Headers | null): number | undefined => {
+  const raw = headers?.get?.('retry-after')?.trim();
+  if (!raw) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    return Math.min(10_000, Math.max(0, Math.round(Number(raw) * 1000)));
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(10_000, Math.max(0, dateMs - Date.now()));
+  }
+  return undefined;
+};
+
 export const normalizeLlmFinishReason = (raw: unknown): LlmFinishReason | undefined => {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (!s) return undefined;
@@ -807,7 +823,8 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
   const thinkingBudget = typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 1024
     ? Math.min(32_768, Math.round(params.thinkingBudget))
     : 0;
-  const isAdaptiveClaude = /claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(params.model || '');
+  const isAdaptiveClaude = /claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|haiku-5|fable)/i.test(params.model || '');
+  const isSamplingLockedClaude5 = isClaude5SamplingLockedModel(params.model);
   const useAdaptiveThinking = thinkingBudget === 0
     && isAdaptiveClaude
     && Boolean(params.reasoningEffort && params.reasoningEffort !== 'none');
@@ -897,17 +914,19 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
             thinking: { type: 'adaptive' },
             output_config: { effort: adaptiveEffort },
           }
-        : {
-            ...(!(params.excludeBodyParams || []).includes('temperature')
-              ? { temperature: Math.min(1, Math.max(0, params.temperature)) }
-              : {}),
-            // ST 对齐：Claude 4.x/5.x 严禁 temperature 与 top_p 同时发送；当用户显式排除 temperature 或使用 Claude 3.x 时安全透传 top_p
-            ...(typeof params.topP === 'number'
-              && ((params.excludeBodyParams || []).includes('temperature') || /claude-3(?:-[57])?/i.test(params.model || ''))
-              ? { top_p: Math.min(1, Math.max(0, params.topP)) }
-              : {}),
-            ...(typeof params.topK === 'number' ? { top_k: params.topK } : {}),
-          }),
+        : isSamplingLockedClaude5
+          ? {}
+          : {
+              ...(!(params.excludeBodyParams || []).includes('temperature')
+                ? { temperature: Math.min(1, Math.max(0, params.temperature)) }
+                : {}),
+              // ST 对齐：Claude 4.x/5.x 严禁 temperature 与 top_p 同时发送；当用户显式排除 temperature 或使用 Claude 3.x 时安全透传 top_p
+              ...(typeof params.topP === 'number'
+                && ((params.excludeBodyParams || []).includes('temperature') || /claude-3(?:-[57])?/i.test(params.model || ''))
+                ? { top_p: Math.min(1, Math.max(0, params.topP)) }
+                : {}),
+              ...(typeof params.topK === 'number' ? { top_k: params.topK } : {}),
+            }),
     ...(params.stop && params.stop.length > 0 ? { stop_sequences: params.stop.slice(0, 4) } : {}),
   };
   const body = mergeCustomBodyOverrides(baseBody, safeAnthropicCustomBody, ['model', 'messages', 'stream', 'tools']);
@@ -1141,7 +1160,7 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     contents.unshift({ role: 'user', parts: [{ text: '[Start conversation]' }] });
   }
 
-  const isGemini3 = /gemini-3/i.test(params.model || '');
+  const isGemini3 = /gemini-(?:[3-9]|\d{2,})/i.test(params.model || '');
   const geminiThinkingBudget = !isGemini3 && typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 0
     ? Math.min(24_576, Math.max(0, Math.round(params.thinkingBudget)))
     : undefined;
@@ -1166,7 +1185,7 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
   };
 
   if (isGemini3 && params.reasoningEffort && params.reasoningEffort !== 'none') {
-    const isGemini3Pro = /gemini-3(?:\.\d+)?-pro/i.test(params.model || '');
+    const isGemini3Pro = /gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-pro/i.test(params.model || '');
     const normalizedEffort = (params.reasoningEffort === 'xhigh' || params.reasoningEffort === 'max')
       ? 'high'
       : params.reasoningEffort;
@@ -1185,7 +1204,7 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
   }
 
   const systemJoined = systemParts.join('\n\n').trim();
-  const isModernGemini = /gemini-(?:2|3|exp|learnlm)/i.test(params.model);
+  const isModernGemini = /gemini-(?:[2-9]|\d{2,}|exp|learnlm)/i.test(params.model);
   const safetyThreshold = isModernGemini ? 'OFF' : 'BLOCK_NONE';
   const defaultSafetySettings = [
     { category: 'HARM_CATEGORY_HARASSMENT', threshold: safetyThreshold },
@@ -1241,7 +1260,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (body.thinking && Array.isArray(body.tools) && body.tools.length > 0) {
     betaFlags.push('interleaved-thinking-2025-05-14');
   }
-  if (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none') {
+  if (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|haiku-5|fable)/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none') {
     betaFlags.push('effort-2025-11-24');
   }
   if (Number(body.max_tokens) > 8_192) {
@@ -1348,8 +1367,8 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
       try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
       const err = new Error(`Claude 原生请求失败 (${response.status}): ${detail}`);
       (err as any).status = response.status;
-      const retryAfter = response.headers?.get?.('retry-after');
-      if (retryAfter) (err as any).retryAfterMs = retryAfter;
+      const retryAfterMs = parseRetryAfterHeaderMs(response.headers);
+      if (retryAfterMs !== undefined) (err as any).retryAfterMs = retryAfterMs;
       throw err;
     }
     return parseAnthropicJsonBody(text);
@@ -1471,8 +1490,8 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
     const err = new Error(`Claude 原生流式请求失败 (${response.status}): ${detail}`);
     (err as any).status = response.status;
-    const retryAfter = response.headers?.get?.('retry-after');
-    if (retryAfter) (err as any).retryAfterMs = retryAfter;
+    const retryAfterMs = parseRetryAfterHeaderMs(response.headers);
+    if (retryAfterMs !== undefined) (err as any).retryAfterMs = retryAfterMs;
     throw err;
   }
   if (streamError) {
@@ -1635,10 +1654,8 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
       const err = new Error(`Gemini 原生请求失败 (${response.status}): ${detail}`);
       (err as any).status = response.status;
-      const retryAfter = response.headers?.get?.('retry-after');
-      if (retryAfter && /^\d+(?:\.\d+)?$/.test(retryAfter.trim())) {
-        (err as any).retryAfterMs = Math.min(10_000, Math.round(Number(retryAfter.trim()) * 1000));
-      }
+      const retryAfterMs = parseRetryAfterHeaderMs(response.headers);
+      if (retryAfterMs !== undefined) (err as any).retryAfterMs = retryAfterMs;
       throw err;
     }
     let parsedGemini: any;
@@ -1736,8 +1753,8 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
     const err = new Error(`Gemini 原生流式请求失败 (${response.status}): ${detail}`);
     (err as any).status = response.status;
-    const retryAfter = response.headers?.get?.('retry-after');
-    if (retryAfter) (err as any).retryAfterMs = retryAfter;
+    const retryAfterMs = parseRetryAfterHeaderMs(response.headers);
+    if (retryAfterMs !== undefined) (err as any).retryAfterMs = retryAfterMs;
     throw err;
   }
   if (streamError) {

@@ -51,6 +51,7 @@ export const TavernEditMessageModal: React.FC<TavernEditMessageModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        data-allow-scroll="true"
         className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-3xl border border-pink-200/90 bg-white p-5 shadow-2xl backdrop-blur-xl"
       >
         <div className="flex items-center justify-between gap-2">
@@ -189,7 +190,7 @@ export const TavernAssemblyDebugModal: React.FC<TavernAssemblyDebugModalProps> =
           <button onClick={onClose} aria-label="关闭 Prompt 调试器" className="rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"><X className="h-4 w-4" /></button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+        <div data-allow-scroll="true" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           <div className="grid grid-cols-2 rounded-xl border border-pink-100 bg-pink-50/50 p-1 shadow-xs">
             <button type="button" onClick={() => onChangeDebugPanel('prompt')} aria-pressed={debugPanel === 'prompt'} className={`rounded-lg py-2 text-[9px] font-black transition ${debugPanel === 'prompt' ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}>Prompt 编辑</button>
             <button type="button" onClick={() => { onChangeDebugPanel('diagnostics'); onRefreshDiagnostics(); }} aria-pressed={debugPanel === 'diagnostics'} className={`rounded-lg py-2 text-[9px] font-black transition ${debugPanel === 'diagnostics' ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'}`}>上下文诊断</button>

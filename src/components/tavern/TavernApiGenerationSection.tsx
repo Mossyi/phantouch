@@ -76,6 +76,7 @@ export interface TavernApiGenerationSectionProps {
   togglePromptSection: (section: TavernPromptSectionId) => void;
   movePromptSection: (section: TavernPromptSectionId, direction: -1 | 1) => void;
   handleGenerationConfigSave: () => void;
+  onNotice?: (message: string) => void;
 }
 
 export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProps> = ({
@@ -106,6 +107,7 @@ export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProp
   togglePromptSection,
   movePromptSection,
   handleGenerationConfigSave,
+  onNotice,
 }) => {
   const [masterBundleOpened, setMasterBundleOpened] = useState(false);
   const [workspaceSnapshotsOpened, setWorkspaceSnapshotsOpened] = useState(false);
@@ -1369,7 +1371,7 @@ export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProp
                                 presets: nextPresets,
                               });
                               HapticEngine.successTada();
-                              alert(`已启用 ST 官方系统提示词模板「${sys.name}」（可在「预设」页进一步微调）`);
+                              onNotice?.(`已启用 ST 官方系统提示词模板「${sys.name}」（可在「预设」页进一步微调）`);
                             }}
                             className="rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[9.5px] font-bold text-pink-700 hover:bg-pink-50 active:scale-95 transition"
                           >

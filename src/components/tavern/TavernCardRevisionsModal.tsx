@@ -78,7 +78,7 @@ export const TavernCardRevisionsModal: React.FC<TavernCardRevisionsModalProps> =
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
+        <div data-allow-scroll="true" className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
           {revisions.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-[11px] text-slate-500">
               暂无历史修订快照。下次编辑保存或覆盖导入该角色卡时会自动生成一份快照。

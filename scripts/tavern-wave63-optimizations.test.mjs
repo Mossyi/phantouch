@@ -448,7 +448,7 @@ test('Wave 63 #3a, #5, #6, #10, #11a, #13 UI & #14 Four-Way Bundle Slimming', ()
   assert.match(delimitedSrc, /export const DelimitedListInput/);
   assert.match(delimitedSrc, /export const DelimitedListTextarea/);
 
-  const extSrc = readRepo('src/components/tavern/TavernExtensionsPanel.tsx');
+  const extSrc = readRepo('src/components/tavern/TavernExtensionsPanel.tsx') + '\n' + readRepo('src/components/tavern/TavernExtensionsQrSection.tsx');
   assert.equal((extSrc.match(/ST 级联引用快捷集/g) || []).length, 1, 'TavernExtensionsPanel 不应再有重复渲染的 contextSets 区块');
 
   const wbSrc = (readRepo('src/components/tavern/TavernWorldbookManager.tsx') + '\n' + readRepo('src/components/tavern/TavernWorldbookEntryEditor.tsx'));

@@ -132,7 +132,7 @@ export const TavernSwipeGalleryModal: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="flex-1 space-y-2 overflow-y-auto p-3.5">
+        <div data-allow-scroll="true" className="flex-1 space-y-2 overflow-y-auto p-3.5">
           {filtered.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-400">
               没有匹配的候选回复

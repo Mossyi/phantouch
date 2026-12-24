@@ -52,7 +52,7 @@ export const TavernAuthorNoteModal: React.FC<TavernAuthorNoteModalProps> = ({
           <button onClick={onClose} aria-label="关闭作者注释" className="shrink-0 rounded-xl border border-amber-200/80 bg-white p-2 text-slate-500 hover:bg-amber-50 hover:text-slate-800"><X className="h-4 w-4" /></button>
         </header>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+        <div data-allow-scroll="true" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           <label className="flex items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2.5">
             <span><span className="block text-[11px] font-black text-[#4b2b12]">启用作者注释</span><span className="mt-0.5 block text-[9px] text-[#76502f]">关闭后保留内容，但不会发送给模型</span></span>
             <input type="checkbox" checked={authorNoteDraft.enabled} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, enabled: event.target.checked })} className="h-4 w-4 accent-amber-600" />

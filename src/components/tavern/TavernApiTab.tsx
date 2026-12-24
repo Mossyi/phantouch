@@ -240,6 +240,11 @@ export const TavernApiTab: React.FC = () => {
   const [savedToast, setSavedToast] = useState(false);
   const [imageSavedToast, setImageSavedToast] = useState(false);
   const [generationSavedToast, setGenerationSavedToast] = useState(false);
+  const [apiNoticeToast, setApiNoticeToast] = useState<string | null>(null);
+  const showApiNotice = (msg: string) => {
+    setApiNoticeToast(msg);
+    scheduleToastReset(() => setApiNoticeToast(null), 4500);
+  };
   const [officialModels, setOfficialModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelMessage, setModelMessage] = useState<string | null>(null);
@@ -428,7 +433,7 @@ export const TavernApiTab: React.FC = () => {
       setSavedToast(true);
       scheduleToastReset(() => setSavedToast(false));
     } catch (error) {
-      alert(error instanceof Error ? error.message : '模型连接配置无效');
+      showApiNotice(error instanceof Error ? error.message : '模型连接配置无效');
     }
   };
 
@@ -533,7 +538,7 @@ export const TavernApiTab: React.FC = () => {
       profileBoundPresetId || undefined,
     );
     if (!baseProfile) {
-      alert('当前 API 地址无效，无法保存为连接方案。');
+      showApiNotice('当前 API 地址无效，无法保存为连接方案。');
       return;
     }
     const liveGen = store.getGenerationConfig();
@@ -552,7 +557,7 @@ export const TavernApiTab: React.FC = () => {
     };
     const result = upsertTavernConnectionProfile(profile);
     if (!result.saved) {
-      alert('连接方案保存失败，本地存储空间可能不足。');
+      showApiNotice('连接方案保存失败，本地存储空间可能不足。');
       return;
     }
     setProfiles(result.profiles);
@@ -677,7 +682,7 @@ export const TavernApiTab: React.FC = () => {
       setImageSavedToast(true);
       scheduleToastReset(() => setImageSavedToast(false));
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'AI 生图通道配置无效');
+      showApiNotice(error instanceof Error ? error.message : 'AI 生图通道配置无效');
     }
   };
 
@@ -716,7 +721,7 @@ export const TavernApiTab: React.FC = () => {
   const handleGenerationConfigSave = () => {
     const saved = store.saveGenerationConfig(generationConfig);
     if (!saved) {
-      alert('生成参数保存失败，本地空间可能不足');
+      showApiNotice('生成参数保存失败，本地空间可能不足');
       return;
     }
     setGenerationConfig(saved);
@@ -877,6 +882,16 @@ export const TavernApiTab: React.FC = () => {
 
   return (
     <div ref={apiSettingsRootRef} className="space-y-3.5 pb-8">
+      {apiNoticeToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="sticky top-14 z-30 flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/95 px-3.5 py-2 text-[11px] font-bold text-amber-900 shadow-md backdrop-blur-md"
+        >
+          <span>{apiNoticeToast}</span>
+          <button type="button" onClick={() => setApiNoticeToast(null)} className="shrink-0 rounded-lg px-1.5 py-0.5 text-[10px] text-amber-700 hover:bg-amber-100">✕</button>
+        </div>
+      )}
       {/* ST 1.19 设置快速定位搜索栏 (setting-search.js + DOM 实时高亮跳转) */}
       <div className="sticky top-0 z-20 rounded-2xl border border-pink-100/90 bg-white/95 p-2 shadow-sm backdrop-blur-md">
         <div className="flex items-center gap-1.5">
@@ -1778,6 +1793,7 @@ export const TavernApiTab: React.FC = () => {
             togglePromptSection={togglePromptSection}
             movePromptSection={movePromptSection}
             handleGenerationConfigSave={handleGenerationConfigSave}
+            onNotice={showApiNotice}
           />
         </Suspense>
       )}

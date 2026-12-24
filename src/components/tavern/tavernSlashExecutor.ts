@@ -852,18 +852,20 @@ export const runTavernSlashExecutor = async (
           await appendSafeSceneReplies(messagesRef.current, [matched]);
           return `🎭 已点名群成员「${matched.name}」发言`;
         },
-        setAuthorNotePlacement: ({ depth, position }) => {
+        setAuthorNotePlacement: ({ depth, position, frequency, role }) => {
           const nextAn = {
             ...liveAuthorNote,
             ...(typeof depth === 'number' ? { insertionDepth: Math.max(0, Math.min(20, Math.round(depth))) } : {}),
             ...(position ? { position } : {}),
+            ...(typeof frequency === 'number' ? { frequency: Math.max(1, Math.min(20, Math.round(frequency))) } : {}),
+            ...(role ? { role } : {}),
           };
           const savedAn = store.saveAuthorNote(activeCard.id, nextAn);
           if (savedAn) {
             liveAuthorNote = savedAn;
             setAuthorNoteState(savedAn);
             setAuthorNoteDraft(savedAn);
-            return `📝 已更新作者注释注入设置（位置：${savedAn.position || 'in_chat'} · @D${savedAn.insertionDepth}）`;
+            return `📝 已更新作者注释注入设置（位置：${savedAn.position || 'in_chat'} · @D${savedAn.insertionDepth} · 频率每 ${savedAn.frequency} 轮 · 角色 ${savedAn.role || 'system'}）`;
           }
           return '更新作者注释位置失败';
         },
@@ -2259,6 +2261,8 @@ export const runTavernSlashExecutor = async (
             const num = Number(q.replace(/^#/, ''));
             if (Number.isInteger(num) && num >= 1 && num <= list.length) {
               targetIdx = num - 1;
+            } else if (Number.isInteger(num) && num < 0) {
+              targetIdx = Math.max(0, Math.min(list.length - 1, list.length + num));
             }
           }
           if (targetIdx < 0 || !list[targetIdx]) {

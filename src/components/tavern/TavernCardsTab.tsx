@@ -761,7 +761,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     e.stopPropagation();
     if (bulkWriteRef.current) return;
     if (cards.length <= 1) {
-      alert('酒馆至少需要保留一张角色卡。请先创建或导入另一张角色卡。');
+      showNotice('酒馆至少需要保留一张角色卡。请先创建或导入另一张角色卡。');
       return;
     }
     if (confirm(`确定删除角色卡【${card.name}】吗？\n\n角色卡设定将暂存至「🗑️ 回收站」，聊天、存档和长期记忆不会随卡恢复。建议先备份。`)) {
@@ -958,7 +958,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       console.error('导出 PNG 角色卡失败:', error);
       const isCanceled = error instanceof Error && /cancel/i.test(error.message);
       if (!isCanceled) {
-        alert(error instanceof Error ? `导出 PNG 失败: ${error.message}` : 'PNG 角色卡导出失败，请重试');
+        showNotice(error instanceof Error ? `导出 PNG 失败: ${error.message}` : 'PNG 角色卡导出失败，请重试');
       }
     }
   };
@@ -974,7 +974,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       console.error('导出 .charx 失败:', error);
       const isCanceled = error instanceof Error && /cancel/i.test(error.message);
       if (!isCanceled) {
-        alert(error instanceof Error ? `导出 .charx 失败: ${error.message}` : '.charx 导出失败，请重试');
+        showNotice(error instanceof Error ? `导出 .charx 失败: ${error.message}` : '.charx 导出失败，请重试');
       }
     }
   };
@@ -994,7 +994,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       console.error('导出角色卡失败:', error);
       const isCanceled = error instanceof Error && /cancel/i.test(error.message);
       if (!isCanceled) {
-        alert(error instanceof Error ? `导出失败: ${error.message}` : '角色卡导出失败，请重试');
+        showNotice(error instanceof Error ? `导出失败: ${error.message}` : '角色卡导出失败，请重试');
       }
     }
   };
@@ -1379,7 +1379,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     } catch (err) {
       if (!controller.signal.aborted) {
         console.error('单字段 AI 生成失败:', err);
-        alert(err instanceof Error ? `生成失败: ${err.message}` : 'AI 生成失败，请重试');
+        showNotice(err instanceof Error ? `生成失败: ${err.message}` : 'AI 生成失败，请重试');
       }
     } finally {
       if (singleFieldRequestRef.current === controller) {
@@ -1581,7 +1581,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     const editedTags = editingCard.tag.split('/').map((t) => t.trim()).filter(Boolean);
     const cleanCard = TavernCardParser.parseJsonCard(TavernCardParser.exportJsonCard({ ...editingCard, tags: editedTags }, []));
     if (!cleanCard) {
-      alert('角色名称、简介、性格、场景和开场白至少需要填写其中的基础内容。');
+      showNotice('角色名称、简介、性格、场景和开场白至少需要填写其中的基础内容。');
       return;
     }
     const savedCard: TavernCharacterCard = {
@@ -1652,7 +1652,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     }
     const persisted = await store.addCardAsync(savedCard);
     if (!persisted) {
-      alert('角色卡保存失败，请检查设备存储空间后重试。');
+      showNotice('角色卡保存失败，请检查设备存储空间后重试。');
       return;
     }
     BountyQuestEngine.getInstance().incrementProgress('tavern_card');
@@ -1813,7 +1813,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     }
     const persisted = await store.addCardAsync(newCard);
     if (!persisted) {
-      alert('角色卡持久化保存失败，请重试。');
+      showNotice('角色卡持久化保存失败，请重试。');
       return false;
     }
     let boundExtraCount = 0;
@@ -2071,6 +2071,10 @@ export const TavernCardsTab: React.FC<Props> = ({
           const parsed = await TavernCardParser.parsePngCard(file);
           if (parsed) parsedCards.push({ card: parsed, bundleBooks: [] });
         } else if (lowerName.endsWith('.json') || lowerName.endsWith('.txt') || file.type === 'application/json' || file.type === 'text/plain') {
+          if (file.size > 20_971_520) {
+            showNotice(`文件「${file.name}」超过 20 MB 安全上限，已跳过`);
+            continue;
+          }
           const text = (await file.text()).replace(/^\uFEFF/, '');
           const parsedCard = TavernCardParser.parseJsonCard(text);
           if (parsedCard) {
@@ -2181,14 +2185,14 @@ export const TavernCardsTab: React.FC<Props> = ({
         if (parts.length > 0) {
           showNotice(`已自动识别并导入：${parts.join(' · ')}`);
         } else {
-          alert('存储空间或条目数量已达上限，请先清理部分项目后再导入。');
+          showNotice('存储空间或条目数量已达上限，请先清理部分项目后再导入。');
         }
       } else if (risumImportedCount === 0) {
-        alert('未能解析该文件，请确保是标准的 SillyTavern / 像素酒馆 PNG / JSON / CHARX / ZIP 角色包、世界书、正则或预设 JSON。');
+        showNotice('未能解析该文件，请确保是标准的 SillyTavern / 像素酒馆 PNG / JSON / CHARX / ZIP 角色包、世界书、正则或预设 JSON。');
       }
     } catch (err) {
       console.error(err);
-      alert('导入出错，请重试。');
+      showNotice('导入出错，请重试。');
     } finally {
       setIsImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -3243,7 +3247,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                                 const preset = buildPersonaPresetFromCard(card);
                                 const saved = store.upsertPlayerPreset(preset);
                                 if (!saved) {
-                                  alert('转换为玩家人设失败（可能已达人设上限或存储空间不足）。');
+                                  showNotice('转换为玩家人设失败（可能已达人设上限或存储空间不足）。');
                                   return;
                                 }
                                 showNotice(`已将「${card.name}」转为玩家人设预设（可在人设页启用）`);
@@ -3261,7 +3265,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                                 const cloned = cloneTavernCharacterCard(card);
                                 void store.addCardAsync(cloned).then((ok) => {
                                   if (!ok) {
-                                    alert('克隆角色卡失败，请检查本地存储空间。');
+                                    showNotice('克隆角色卡失败，请检查本地存储空间。');
                                     return;
                                   }
                                   setCards(store.getCards());

@@ -297,7 +297,7 @@ export const TavernModelArenaModal: React.FC<TavernModelArenaModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="max-h-52 min-h-[96px] flex-1 overflow-y-auto whitespace-pre-wrap rounded-xl border border-white/80 bg-white/90 p-2 text-[11px] leading-relaxed text-slate-800">
+                  <div data-allow-scroll="true" className="max-h-52 min-h-[96px] flex-1 overflow-y-auto whitespace-pre-wrap rounded-xl border border-white/80 bg-white/90 p-2 text-[11px] leading-relaxed text-slate-800">
                     {!res ? (
                       <span className="text-slate-400">生成中…</span>
                     ) : res.error ? (

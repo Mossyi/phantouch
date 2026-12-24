@@ -354,7 +354,7 @@ test('Wave 58 #3/#4/#9/#10/#11/#12/#13/#14/#15/#16: UI, sandbox, neon theme, and
   assert.doesNotMatch(chatSrc, /^import \{ DRILL_DIFFICULTIES/m);
   assert.doesNotMatch(chatSrc, /^import \{ TavernMacroAutocompletePopover \} from/m);
 
-  const cardsSrc = (readSrc('src/components/tavern/TavernCardsTab.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioModal.tsx'));
+  const cardsSrc = (readSrc('src/components/tavern/TavernCardsTab.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioModal.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioAdvancedSteps.tsx'));
   assert.match(cardsSrc, /确定删除换装「\$\{cName\}」（共 \$\{cnt\} 张立绘）吗/);
   assert.match(cardsSrc, /const targetCardId = editingCard\.id;/);
 
