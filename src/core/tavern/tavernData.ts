@@ -2110,9 +2110,21 @@ export class TavernStore {
           'ycy_tavern_inworld_msgs_v1',
           'ycy_tavern_story_choices_v1',
           'ycy_tavern_dice_tray_v1',
+          'ycy_tavern_card_recents_v1',
         ];
         for (const mapKey of WORKSHOP_PER_CARD_MAP_KEYS) {
           pruneSmallMapKey(mapKey);
+        }
+        // Wave 68: 清理按数组保存的置顶会话与卡内正则静音名单残留 ID
+        for (const listKey of ['ycy_tavern_pinned_chats_v1', 'ycy_tavern_scoped_regex_muted_cards_v1']) {
+          try {
+            const raw = localStorage.getItem(listKey);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.includes(safeCardId)) {
+              localStorage.setItem(listKey, JSON.stringify(parsed.filter((item) => item !== safeCardId)));
+            }
+          } catch {}
         }
         unbindOrRemoveWorldbooksForCard(safeCardId);
         void import('./tavernVectorMemory')

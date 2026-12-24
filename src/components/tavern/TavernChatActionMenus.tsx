@@ -317,7 +317,7 @@ export const TavernAssistantContextMenu: React.FC<TavernAssistantContextMenuProp
   return createPortal(
     <>
       <button type="button" aria-label="关闭 AI 回复菜单" onClick={onClose} className="fixed inset-0 z-[105] cursor-default bg-black/10" />
-      <div className="fixed z-[110] max-h-[65vh] supports-[height:100dvh]:max-h-[65dvh] w-48 overflow-y-auto overscroll-contain rounded-2xl border border-pink-200 bg-white p-1.5 shadow-[0_16px_36px_rgba(15,23,42,0.18)]" style={{ left: menu.x, top: menu.y }}>
+      <div data-allow-scroll="true" className="fixed z-[110] max-h-[65vh] supports-[height:100dvh]:max-h-[65dvh] w-48 overflow-y-auto overscroll-contain rounded-2xl border border-pink-200 bg-white p-1.5 shadow-[0_16px_36px_rgba(15,23,42,0.18)]" style={{ left: menu.x, top: menu.y }}>
         <button type="button" onClick={() => { onEdit(msg); onClose(); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600">
           <Pencil className="h-3.5 w-3.5 text-pink-500" />{msg.role === 'assistant' ? '编辑 AI 回复' : '编辑消息'}
         </button>

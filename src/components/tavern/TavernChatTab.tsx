@@ -2543,15 +2543,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     return result;
   };
 
-  const handleMarkChapter = (target: ChatMsg) => {
+  const openSlashInputDialogRef = useRef<((prompt: string, defaultValue?: string) => Promise<string | null>) | null>(null);
+  const handleMarkChapter = async (target: ChatMsg) => {
     const sessId = toolBranchId;
     const existing = chapterTitleByMsgId.get(target.id) || '';
-    const nextTitle = typeof window !== 'undefined'
-      ? window.prompt(
-          existing ? '修改章节标题（清空并确定可移除该章节分割线）：' : '输入章节标题（将显示在该楼层上方）：',
-          existing || ('第 ' + (chapterToc.length + 1) + ' 章'),
-        )
-      : null;
+    const openDialog = openSlashInputDialogRef.current;
+    if (!openDialog) return;
+    const nextTitle = await openDialog(
+      existing ? '修改章节标题（清空并确定可移除该章节分割线）：' : '输入章节标题（将显示在该楼层上方）：',
+      existing || ('第 ' + (chapterToc.length + 1) + ' 章'),
+    );
     if (nextTitle === null) return;
     const result = persistChapterMark(sessId, target.id, nextTitle);
     showFeatureNotice(!result.ok ? result.error
@@ -2908,6 +2909,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       user: userName,
       personaName: activePersonaName,
       source: activeSource,
+      api: activeSource,
       allowDeviceTime,
       persona: buildTavernPlayerPromptContext(
         store.getPlayerProfile(),
@@ -3185,6 +3187,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       setSlashDialog({ kind: 'input', prompt, value: defaultValue || '' });
     })
   ), []);
+  openSlashInputDialogRef.current = openSlashInputDialog;
 
   const [editingMessage, setEditingMessage] = useState<{ id: string; content: string } | null>(null);
   const messageEditBusyRef = useRef(false);
@@ -12858,7 +12861,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         showFeatureNotice('当前对话或楼层已变化，请重新打开批注');
         return;
       }
-      const nextNote = window.prompt('编辑这条消息的本地私人批注（仅本地展示，绝不发给 AI；留空则清除）：', m.privateNote || '');
+      const nextNote = await openSlashInputDialog('编辑这条消息的本地私人批注（仅本地展示，绝不发给 AI；留空则清除）：', m.privateNote || '');
       if (nextNote === null) return;
       const error = await updateScopedPrivateNote(owner, m.id, nextNote);
       showFeatureNotice(error || (nextNote.trim() ? '📝 已保存本地私人批注（不发给 AI）' : '已清除该楼层私人批注'));

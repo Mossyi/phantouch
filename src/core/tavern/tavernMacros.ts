@@ -68,6 +68,8 @@ export interface TavernMacroContext {
   group?: string[];
   groupNotMuted?: string[];
   model?: string;
+  /** Wave 68: ST 1.20 `{{api}}` 当前生效 API 协议名（默认回退 source） */
+  api?: string;
   isMobile?: boolean;
   /** 确定性随机种子（用于 ST 1.19 `{{pick::...}}` 保持 Prompt Cache 稳定） */
   pickSeed?: string;
@@ -656,6 +658,8 @@ export const expandTavernMacros = (
       : ''
   ));
   if (context.model !== undefined) result = result.replace(/\{\{model\}\}/gi, () => context.model || '');
+  const resolvedApi = context.api ?? context.source;
+  if (resolvedApi !== undefined) result = result.replace(/\{\{api\}\}/gi, () => resolvedApi || '');
   const resolvedIsMobile = context.isMobile !== undefined
     ? Boolean(context.isMobile)
     : (typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth <= 768 : false);
@@ -1708,4 +1712,5 @@ export const TAVERN_MACRO_CATALOG: readonly TavernMacroCatalogEntry[] = [
   { id: 'trim', category: 'format', syntax: '{{trim}}文本{{/trim}}', insertText: '{{trim}}', label: '裁剪多余空白', description: '去除块内或相邻两侧多余空白与换行（也支持 {{trim::文本}}）', sampleExpr: '{{trim}}  紧凑文本  {{/trim}}' },
   { id: 'str_transform', category: 'format', syntax: '{{upper::文本}} / {{lower::文本}} / {{replace::原文::旧::新}}', insertText: '{{upper::}}', label: '大小写与文本替换', description: 'Macros 2.0 内联字符串大小写转换、反转与字面替换', sampleExpr: '{{upper::hello}} / {{replace::abc::b::Z}}' },
   { id: 'comment', category: 'format', syntax: '{{// 注释内容}}', insertText: '{{// 备注}}', label: '隐藏注释', description: '仅作者可见，发送模型前自动剥离', sampleExpr: '可见正文{{// 这段不会发给模型}}' },
+  { id: 'api', category: 'chat', syntax: '{{api}}', insertText: '{{api}}', label: '当前 API 协议', description: 'ST 1.20 返回当前生效的 API 协议渠道名（如 OpenAI / Anthropic / Gemini）', sampleExpr: '{{api}}' },
 ];

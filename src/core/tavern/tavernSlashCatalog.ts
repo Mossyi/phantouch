@@ -354,6 +354,7 @@ export const MACRO_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'macro', token: '{{defaultExpression}}', insertText: '{{defaultExpression}}', description: '当前角色默认立绘情绪' },
   { kind: 'macro', token: '{{lastExpression}}', insertText: '{{lastExpression}}', description: '当前角色最新立绘情绪' },
   { kind: 'macro', token: '{{availableExpressions}}', insertText: '{{availableExpressions}}', description: '当前角色已上传的全部可用情绪列表' },
+  { kind: 'macro', token: '{{api}}', insertText: '{{api}}', description: 'ST 1.20 当前生效的 API 协议渠道名' },
 ];
 
 export interface TavernAutocompleteContextOptions {

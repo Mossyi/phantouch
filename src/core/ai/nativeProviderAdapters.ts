@@ -1249,6 +1249,35 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
   );
 };
 
+/**
+ * Wave 68 (ST staging 对齐):
+ * Claude Sonnet 4 / 4.5 / 4.6 / Opus 4.6 / 5 在超长跑团上下文（估算输入 >= 180K Token）时
+ * 自动附加 `context-1m-2025-08-07` Beta 头，避免被默认 200K 上限 HTTP 400 拦截。
+ */
+export const shouldEnableAnthropic1mContextBeta = (
+  model?: string,
+  messages?: NativeAdapterCallParams['messages'],
+): boolean => {
+  const m = (model || '').trim();
+  if (!/claude-(?:sonnet-4(?:-[56])?|opus-4-[67]|opus-5|sonnet-5|fable)/i.test(m)) return false;
+  if (!Array.isArray(messages) || messages.length === 0) return false;
+  let totalChars = 0;
+  for (const msg of messages) {
+    if (!msg) continue;
+    if (typeof msg.content === 'string') {
+      totalChars += msg.content.length;
+    } else if (Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (part && typeof part === 'object' && typeof (part as any).text === 'string') {
+          totalChars += (part as any).text.length;
+        }
+      }
+    }
+    if (totalChars >= 450_000) return true;
+  }
+  return false;
+};
+
 export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams): Promise<NativeAdapterResult> => {
   const url = buildAnthropicEndpointUrl(params.baseUrl);
   const stream = Boolean(params.onTextDelta);
@@ -1265,6 +1294,9 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   }
   if (Number(body.max_tokens) > 8_192) {
     betaFlags.push('output-128k-2025-02-19');
+  }
+  if (shouldEnableAnthropic1mContextBeta(params.model, params.messages)) {
+    betaFlags.push('context-1m-2025-08-07');
   }
   const existingBeta = params.customHeaders
     ? (Object.entries(params.customHeaders).find(([k]) => k.toLowerCase() === 'anthropic-beta')?.[1] || '')

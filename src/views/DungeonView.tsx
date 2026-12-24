@@ -3,6 +3,7 @@ import { useAppStore } from '../store/useAppStore';
 import { createPortal } from 'react-dom';
 import { useVisibleViewport } from '../components/useVisibleViewport';
 import { useOverlayBack } from '../components/tavern/useOverlayBack';
+import { isNonComposingEnter } from '../utils/ime';
 import { DUNGEON_SCRIPTS } from '../core/dungeon/dungeonData';
 import { DungeonEndingType, DungeonHardwareMode, DungeonRunState, DungeonScript, DungeonStep, DungeonChoice } from '../types';
 import { DeviceManager } from '../core/deviceManager';
@@ -944,7 +945,7 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                         value={customActionInput}
                         maxLength={2000}
                         onChange={(e) => setCustomActionInput(e.target.value)}
-                        onKeyDown={(e) => e.key === 'Enter' && customActionInput.trim() && handleTriggerAiExpand(customActionInput.trim())}
+                        onKeyDown={(e) => isNonComposingEnter(e) && customActionInput.trim() && handleTriggerAiExpand(customActionInput.trim())}
                         placeholder="✨ 自定义行动（如：把电极片贴到大腿内侧娇喘求饶）..."
                         className="flex-1 bg-transparent text-xs text-slate-800 placeholder-slate-400 outline-none"
                       />

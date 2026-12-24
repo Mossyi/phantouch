@@ -37,6 +37,7 @@ import { auditTavernCharacterCard } from '../../core/tavern/tavernCardLinter';
 import { buildTavernAuxiliaryLlmGenerationOptions, loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
 import { getTavernCardOverride, saveTavernCardOverride, type TavernCardOverride } from '../../core/tavern/tavernCardOverrides';
 import { resolveTavernVoiceConfig } from '../../core/tavern/tavernVoice';
+import { isNonComposingEnter } from '../../utils/ime';
 
 const TavernCardStudioAdvancedSteps = lazy(() => import('./TavernCardStudioAdvancedSteps').then((m) => ({ default: m.TavernCardStudioAdvancedSteps })));
 
@@ -186,6 +187,8 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
   flushOverrideDraftsRef,
 }) => {
   const [overrideTick, setOverrideTick] = useState(0);
+  const [showForkSuffixBar, setShowForkSuffixBar] = useState(false);
+  const [forkSuffixDraft, setForkSuffixDraft] = useState('平行线变体');
   const currentOverride = getTavernCardOverride(editingCard.id) || {};
   const [ttsVoiceIdDraft, setTtsVoiceIdDraft] = useState(currentOverride.customTtsVoiceId || '');
   const [negPromptDraft, setNegPromptDraft] = useState(currentOverride.negativePrompt || '');
@@ -265,19 +268,9 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
               {cards.some((c) => c.id === editingCard.id) && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const suffix = window.prompt('输入变体后缀（如：现代AU / 番外篇 / 黑化线）：', '平行线变体');
-                    if (suffix === null) return;
-                    const forked = forkTavernCardVariant(editingCard, suffix.trim() || '平行线变体');
-                    const ok = await store.addCardAsync(forked);
-                    if (!ok) {
-                      showNotice('派生变体卡失败：本地存储空间可能不足');
-                      return;
-                    }
-                    setCards(store.getCards());
-                    if (onForkStudioCard) onForkStudioCard(forked);
-                    else setEditingCard(forked);
-                    showNotice(`🎭 已派生新变体卡「${forked.name}」，可独立修改且不影响原卡`);
+                  onClick={() => {
+                    setForkSuffixDraft('平行线变体');
+                    setShowForkSuffixBar((prev) => !prev);
                   }}
                   title="克隆并派生平行线变体卡（保留立绘、表情与内置世界书，不影响原卡）"
                   className="rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-[9.5px] font-black text-violet-700 hover:bg-violet-100"
@@ -295,6 +288,61 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
               </button>
             </div>
           </div>
+
+          {showForkSuffixBar && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-2xl border border-violet-200 bg-violet-50/80 p-2.5">
+              <input
+                type="text"
+                value={forkSuffixDraft}
+                onChange={(e) => setForkSuffixDraft(e.target.value)}
+                onKeyDown={async (e) => {
+                  if (e.key === 'Escape') { setShowForkSuffixBar(false); return; }
+                  if (!isNonComposingEnter(e)) return;
+                  e.preventDefault();
+                  const forked = forkTavernCardVariant(editingCard, forkSuffixDraft.trim() || '平行线变体');
+                  const ok = await store.addCardAsync(forked);
+                  if (!ok) {
+                    showNotice('派生变体卡失败：本地存储空间可能不足');
+                    return;
+                  }
+                  setCards(store.getCards());
+                  setShowForkSuffixBar(false);
+                  if (onForkStudioCard) onForkStudioCard(forked);
+                  else setEditingCard(forked);
+                  showNotice(`🎭 已派生新变体卡「${forked.name}」，可独立修改且不影响原卡`);
+                }}
+                maxLength={40}
+                placeholder="输入变体后缀（如：现代AU / 番外篇 / 黑化线）"
+                className="min-w-[160px] flex-1 rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-violet-400"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const forked = forkTavernCardVariant(editingCard, forkSuffixDraft.trim() || '平行线变体');
+                  const ok = await store.addCardAsync(forked);
+                  if (!ok) {
+                    showNotice('派生变体卡失败：本地存储空间可能不足');
+                    return;
+                  }
+                  setCards(store.getCards());
+                  setShowForkSuffixBar(false);
+                  if (onForkStudioCard) onForkStudioCard(forked);
+                  else setEditingCard(forked);
+                  showNotice(`🎭 已派生新变体卡「${forked.name}」，可独立修改且不影响原卡`);
+                }}
+                className="rounded-xl bg-violet-600 px-3 py-1.5 text-[10px] font-black text-white hover:bg-violet-700"
+              >
+                确认派生
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowForkSuffixBar(false)}
+                className="rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-500 hover:bg-violet-50"
+              >
+                取消
+              </button>
+            </div>
+          )}
 
           {/* AI 协同创作助手快捷横幅 */}
           <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl border border-pink-200/80 bg-gradient-to-r from-pink-50/90 via-white to-pink-50/50 p-3 shadow-xs">

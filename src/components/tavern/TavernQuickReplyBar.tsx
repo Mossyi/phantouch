@@ -409,6 +409,7 @@ export const TavernHardwareDiagPortal: React.FC<{
       onClick={onClose}
     >
       <div
+        data-allow-scroll="true"
         className={panelClassName}
         onClick={(e) => e.stopPropagation()}
       >

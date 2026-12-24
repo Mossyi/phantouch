@@ -12,7 +12,7 @@ const ast=ts.createSourceFile('TavernChatTab.tsx',chat,ts.ScriptTarget.Latest,tr
 const handler=(name,scope,kind='var')=>{let expr;function walk(n){if(kind==='var'&&ts.isVariableDeclaration(n)&&n.name.getText(ast)===name)expr=n.initializer;
  if(kind==='prop'&&ts.isPropertyAssignment(n)&&n.name.getText(ast)===name)expr=n.initializer;
  if(kind==='manualSys'&&ts.isPropertyAssignment(n)&&n.name.getText(ast)===name&&n.parent.properties.some(p=>p.name?.getText(ast)==='annotateMessage'))expr=n.initializer;
- if(kind==='noteEdit'&&ts.isPropertyAssignment(n)&&n.name.getText(ast)===name&&n.initializer.getText(ast).includes('window.prompt'))expr=n.initializer;
+ if(kind==='noteEdit'&&ts.isPropertyAssignment(n)&&n.name.getText(ast)===name&&n.initializer.getText(ast).includes('openSlashInputDialog'))expr=n.initializer;
  if(kind==='jsx'&&ts.isJsxAttribute(n)&&n.name.getText(ast)===name&&ts.isJsxExpression(n.initializer))expr=n.initializer.expression;
  if(!expr)n.forEachChild(walk);}walk(ast);assert(expr,name);
  const s=ts.transpileModule('const f='+expr.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
@@ -78,7 +78,8 @@ async function noteFixture(mode,kind){
  const cardId=f.card.id;store.setActiveCard(cardId);
  const ownerId=f.refs.branchLibraryRef.current.activeSessionId;
  const scope={...f.scope,slashOwnerBranchId:ownerId,createMessageId:prefix=>prefix+'-new',
-  window:{prompt:()=>mode==='clear'?'':mode==='long'?'x'.repeat(501):'after'}};
+  window:{prompt:()=>mode==='clear'?'':mode==='long'?'x'.repeat(501):'after'},
+  openSlashInputDialog:async()=>mode==='clear'?'':mode==='long'?'x'.repeat(501):'after'};
  if(chat.includes('const isSlashNoteScopeCurrent ='))scope.isSlashNoteScopeCurrent=handler('isSlashNoteScopeCurrent',scope);
  if(chat.includes('const persistScopedNoteMutation ='))scope.persistScopedNoteMutation=handler('persistScopedNoteMutation',scope);
  if(chat.includes('const appendScopedSlashNote ='))scope.appendScopedSlashNote=handler('appendScopedSlashNote',scope);

@@ -301,38 +301,59 @@ export const capacitorSafePublicHttpsGet = async (options: {
 /**
  * Web 端安全公网 HTTPS fetch：
  * - 开启 `redirect: 'manual'` 并逐跳校验 3xx `Location`（拒绝 `opaqueredirect` 与内网跳转 SSRF）；
- * - 强制 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`。
+ * - 强制 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`；
+ * - Wave 68: 内置默认 15s 超时防慢站点/黑洞服务永久挂死，并与外部 `init.signal` 干净合并。
  */
 export const fetchSafePublicHttpsWeb = async (
   rawUrl: string,
   init: Omit<RequestInit, 'redirect'> = {},
   maxRedirects = 4,
+  timeoutMs = 15_000,
 ): Promise<{ response: Response; finalUrl: string }> => {
   let currentUrl = validateSafePublicHttpsUrl(rawUrl).href;
-  for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const response = await fetch(currentUrl, {
-      ...init,
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      redirect: 'manual',
-    });
-    if (response.type === 'opaqueredirect') {
-      throw new Error('目标链接发生了不可校验的重定向，已拦截以防内网跳转');
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new DOMException('请求已取消', 'AbortError');
     }
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      const location = response.headers.get('location');
-      if (!location || hop >= maxRedirects) {
-        throw new Error('重定向缺少可验证地址或超过安全上限');
-      }
-      currentUrl = validateSafePublicHttpsUrl(new URL(location, currentUrl).href).href;
-      continue;
-    }
-    if (response.url) {
-      currentUrl = validateSafePublicHttpsUrl(response.url).href;
-    }
-    return { response, finalUrl: currentUrl };
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-  throw new Error('重定向次数超过安全上限');
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(60_000, Math.max(1_000, Math.round(timeoutMs))) : 15_000;
+  const timer = setTimeout(() => controller.abort(), safeTimeout);
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const response = await fetch(currentUrl, {
+        ...init,
+        signal: controller.signal,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'manual',
+      });
+      if (response.type === 'opaqueredirect') {
+        throw new Error('目标链接发生了不可校验的重定向，已拦截以防内网跳转');
+      }
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('location');
+        if (!location || hop >= maxRedirects) {
+          throw new Error('重定向缺少可验证地址或超过安全上限');
+        }
+        currentUrl = validateSafePublicHttpsUrl(new URL(location, currentUrl).href).href;
+        continue;
+      }
+      if (response.url) {
+        currentUrl = validateSafePublicHttpsUrl(response.url).href;
+      }
+      return { response, finalUrl: currentUrl };
+    }
+    throw new Error('重定向次数超过安全上限');
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 };
 
 export interface FetchedWebPageForDataBank extends ExtractedWebArticle {

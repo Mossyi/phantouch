@@ -265,7 +265,8 @@ test('Wave 45.6: Lazy-split boundaries & UI controls wired cleanly in source fil
   const extSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernExtensionsPanel.tsx'), 'utf8');
   assert.match(extSrc, /executeOnGroupMemberDraft/);
 
-  const jbEditorSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernJailbreakEditor.tsx'), 'utf8');
+  const jbEditorSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernJailbreakEditor.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernJailbreakAdvancedPanels.tsx'), 'utf8');
   assert.match(jbEditorSrc, /expandPresetToGranularMarkers/);
   assert.match(jbEditorSrc, /forbidOverrides/);
   assert.match(jbEditorSrc, /squashSystemMessages/);

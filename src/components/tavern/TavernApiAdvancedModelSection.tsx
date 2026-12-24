@@ -1,5 +1,5 @@
 // Wave 65 (Split 20.3): Lazy Advanced API Model Options (OpenRouter, Custom Headers/Body, Logit Bias, Utility, Caption, Key Pool)
-import React from 'react';
+import React, { useState } from 'react';
 import { DelimitedListInput } from './DelimitedListInput';
 import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/instructTemplates';
 import { TAVERN_LOGIT_BIAS_PRESETS, applyLogitBiasPreset, buildLogitBiasEntries, compileLogitBiasEntries, deleteCustomLogitBiasPreset, exportLogitBiasPresetsJson, importLogitBiasPresetsJson, saveLogitBiasMetaMap, upsertCustomLogitBiasPreset } from '../../core/tavern/tavernLogitBias';
@@ -39,7 +39,11 @@ export const TavernApiAdvancedModelSection: React.FC<Record<string, any>> = ({
   setLogitBiasText,
   setOpenRouterProvidersText,
   setOpenRouterQuantizationsText,
-}) => (
+}) => {
+  const [showBiasImportBox, setShowBiasImportBox] = useState(false);
+  const [biasImportJsonDraft, setBiasImportJsonDraft] = useState('');
+  const [biasImportFeedback, setBiasImportFeedback] = useState<string | null>(null);
+  return (
                   <div className="space-y-3 border-t border-pink-100/80 p-3.5 bg-white/80">
                     {((config.protocol || 'openai') === 'anthropic' || (config.protocol || 'openai') === 'openai') && (
                       <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-[10.5px] text-emerald-900">
@@ -440,16 +444,56 @@ export const TavernApiAdvancedModelSection: React.FC<Record<string, any>> = ({
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        const raw = typeof window !== 'undefined' ? window.prompt('粘贴词元偏置方案 JSON：') : null;
-                                        if (!raw) return;
-                                        const res = importLogitBiasPresetsJson(customBiasPresets, raw);
-                                        if (res.ok) setCustomBiasPresets(res.presets);
+                                        setShowBiasImportBox((prev) => !prev);
+                                        setBiasImportFeedback(null);
                                       }}
                                       className="rounded-lg border border-violet-200 bg-white px-2 py-1 text-[9.5px] font-bold text-slate-600 hover:bg-violet-50"
                                     >
-                                      导入
+                                      {showBiasImportBox ? '收起导入' : '导入'}
                                     </button>
                                   </div>
+                                  {showBiasImportBox && (
+                                    <div className="space-y-1.5 rounded-xl border border-violet-200 bg-white p-2">
+                                      <textarea
+                                        rows={3}
+                                        value={biasImportJsonDraft}
+                                        onChange={(e) => setBiasImportJsonDraft(e.target.value)}
+                                        placeholder="粘贴词元偏置方案 JSON..."
+                                        className="w-full rounded-lg border border-violet-200 bg-violet-50/30 px-2 py-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-violet-400"
+                                      />
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[9.5px] font-bold text-rose-600">{biasImportFeedback || ''}</span>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => { setShowBiasImportBox(false); setBiasImportFeedback(null); }}
+                                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[9.5px] font-bold text-slate-500"
+                                          >
+                                            取消
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const raw = biasImportJsonDraft.trim();
+                                              if (!raw) { setBiasImportFeedback('请先粘贴 JSON 内容'); return; }
+                                              const res = importLogitBiasPresetsJson(customBiasPresets, raw);
+                                              if (!res.ok) {
+                                                setBiasImportFeedback(res.error || 'JSON 格式无效');
+                                                return;
+                                              }
+                                              setCustomBiasPresets(res.presets);
+                                              setBiasImportJsonDraft('');
+                                              setBiasImportFeedback(null);
+                                              setShowBiasImportBox(false);
+                                            }}
+                                            className="rounded-lg bg-violet-600 px-2.5 py-1 text-[9.5px] font-black text-white hover:bg-violet-700"
+                                          >
+                                            确认导入
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
                                   {customBiasPresets.length > 0 && (
                                     <div className="flex flex-wrap gap-1 pt-0.5">
                                       {customBiasPresets.map((preset: any) => (
@@ -897,4 +941,5 @@ export const TavernApiAdvancedModelSection: React.FC<Record<string, any>> = ({
                       />
                     </div>
                   </div>
-);
+  );
+};

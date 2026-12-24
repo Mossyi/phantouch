@@ -127,7 +127,8 @@ export const TavernCardsAuxModals: React.FC<TavernCardsAuxModalsProps> = ({
         onClick={() => setPendingDuplicateImport(null)}
       >
         <div
-          className="w-full max-w-sm rounded-3xl border border-pink-200 bg-white p-4 shadow-2xl space-y-3"
+          data-allow-scroll="true"
+          className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-3xl border border-pink-200 bg-white p-4 shadow-2xl space-y-3"
           onClick={(e) => e.stopPropagation()}
         >
           <div>

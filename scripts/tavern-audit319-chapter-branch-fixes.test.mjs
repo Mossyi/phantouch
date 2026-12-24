@@ -73,7 +73,7 @@ function ui(){
   ...chapter,activeCard:{id:cardId}, activeCardIdRef:{current:cardId}, branchLibraryRef:{current:{activeSessionId:legacySession}},
   branchReadyRef:{current:true},branchCommitBusyRef:{current:false},
   messagesRef:{current:[row('m1')]},chapterTitleByMsgId:new Map(),chapterToc:[],
-  chapterMarksVersion:0,window:{prompt:()=> 'A title'},setChapterMarksVersion:()=>{},
+  chapterMarksVersion:0,window:{prompt:()=> 'A title'},openSlashInputDialogRef:{current:async ()=> scope.window.prompt()},setChapterMarksVersion:()=>{},
   showFeatureNotice:notice=>notices.push(notice),setShowChapterTocBar:()=>{},
   slashOwnerBranchId:legacySession,toolBranchId:legacySession,activeArchiveId:null,memoryState:{sessionId:legacySession},
  };
@@ -83,18 +83,18 @@ function ui(){
  if(persist)scope.persistChapterMark=evaluate(persist,scope);
  return {scope,notices};
 }
-function quota(){
+async function quota(){
  reset();
  const {scope,notices}=ui();
  const edit=evaluate(expression('handleMarkChapter'),scope);
  storageFailure='write';
- edit(scope.messagesRef.current[0]);
+ await edit(scope.messagesRef.current[0]);
  storageFailure='';
  const failedNotice=notices.at(-1), storedAfterFailure=chapter.loadChatChapterMarks(cardId,legacySession).length;
- edit(scope.messagesRef.current[0]);
+ await edit(scope.messagesRef.current[0]);
  storageFailure='read';
  scope.window.prompt=()=> 'Attempt overwrite';
- edit(scope.messagesRef.current[0]);
+ await edit(scope.messagesRef.current[0]);
  storageFailure='';
  return {failedNotice,storedAfterFailure,readFailureNotice:notices.at(-1),final:chapter.loadChatChapterMarks(cardId,legacySession).map(x=>x.title)};
 }
@@ -154,8 +154,8 @@ test('chapter capacity protects existing marks, rejects a new branch at capacity
   assert.equal(chapter.setChatChapterMark(cardId,'s150','m','now there is room').ok,true);
   assert.equal(chapter.loadChatChapterMarks(cardId,'s150').length,1);
 });
-test('chapter feedback reports actual persistence failures and unreadable data is not overwritten',()=>{
-  const result=quota();
+test('chapter feedback reports actual persistence failures and unreadable data is not overwritten',async()=>{
+  const result=await quota();
   assert.match(result.failedNotice,/保存失败/);
   assert.equal(result.storedAfterFailure,0);
   assert.match(result.readFailureNotice,/无法读取/);

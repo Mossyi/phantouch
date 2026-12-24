@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Pencil, X } from 'lucide-react';
+import { isNonComposingEnter } from '../../utils/ime';
 import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
 import {
   deleteCustomAuthorNoteTemplate,
@@ -39,6 +40,8 @@ export const TavernAuthorNoteModal: React.FC<TavernAuthorNoteModalProps> = ({
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [noteCursor, setNoteCursor] = useState(0);
   const [macroForceOpen, setMacroForceOpen] = useState(false);
+  const [showSaveTplInput, setShowSaveTplInput] = useState(false);
+  const [saveTplTitleDraft, setSaveTplTitleDraft] = useState('');
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
@@ -171,11 +174,8 @@ export const TavernAuthorNoteModal: React.FC<TavernAuthorNoteModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const title = window.prompt('给当前作者注释模板起个名字（如：慢热悬疑风）');
-                    if (!title || !title.trim()) return;
-                    saveCustomAuthorNoteTemplate(title.trim(), authorNoteDraft.note.trim());
-                    setAuthorNoteTemplatesVersion((v) => v + 1);
-                    onNotice(`已保存自定义作者注释模板「${title.trim()}」`);
+                    setSaveTplTitleDraft('');
+                    setShowSaveTplInput((prev) => !prev);
                   }}
                   className="rounded-lg border border-amber-300 bg-amber-100/80 px-2 py-0.5 text-[9px] font-black text-amber-900 hover:bg-amber-200"
                 >
@@ -183,6 +183,53 @@ export const TavernAuthorNoteModal: React.FC<TavernAuthorNoteModalProps> = ({
                 </button>
               )}
             </div>
+            {showSaveTplInput && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/70 p-2">
+                <input
+                  type="text"
+                  value={saveTplTitleDraft}
+                  onChange={(e) => setSaveTplTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') { setShowSaveTplInput(false); return; }
+                    if (!isNonComposingEnter(e)) return;
+                    e.preventDefault();
+                    const title = saveTplTitleDraft.trim();
+                    if (!title) return;
+                    saveCustomAuthorNoteTemplate(title, authorNoteDraft.note.trim());
+                    setAuthorNoteTemplatesVersion((v) => v + 1);
+                    setShowSaveTplInput(false);
+                    setSaveTplTitleDraft('');
+                    onNotice(`已保存自定义作者注释模板「${title}」`);
+                  }}
+                  maxLength={40}
+                  placeholder="输入模板名称（如：慢热悬疑风）"
+                  className="min-w-0 flex-1 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-[10.5px] text-slate-800 outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const title = saveTplTitleDraft.trim();
+                    if (!title) return;
+                    saveCustomAuthorNoteTemplate(title, authorNoteDraft.note.trim());
+                    setAuthorNoteTemplatesVersion((v) => v + 1);
+                    setShowSaveTplInput(false);
+                    setSaveTplTitleDraft('');
+                    onNotice(`已保存自定义作者注释模板「${title}」`);
+                  }}
+                  disabled={!saveTplTitleDraft.trim()}
+                  className="rounded-lg bg-amber-500 px-2.5 py-1 text-[9.5px] font-black text-white disabled:opacity-40 hover:bg-amber-600"
+                >
+                  保存
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSaveTplInput(false)}
+                  className="rounded-lg border border-amber-200 bg-white px-2 py-1 text-[9.5px] font-bold text-slate-500"
+                >
+                  取消
+                </button>
+              </div>
+            )}
             <div key={authorNoteTemplatesVersion} className="flex flex-wrap gap-1.5">
               {listAllAuthorNoteTemplates().map((tpl) => (
                 <span key={tpl.id} className="inline-flex items-center overflow-hidden rounded-lg border border-amber-200 bg-amber-50">

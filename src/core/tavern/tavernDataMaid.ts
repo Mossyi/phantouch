@@ -59,6 +59,7 @@ const NON_CARD_GLOBAL_KEYS = new Set([
   'ycy_tavern_chat_persona_lock_v1',
   'ycy_tavern_group_chat_settings_v1',
   'ycy_tavern_group_relations_v1',
+  'ycy_tavern_group_template_v1',
   'ycy_tavern_chat_repository',
   'ycy_tavern_hw_audit_v1',
   'ycy_tavern_pinned_chats_v1',

@@ -102,7 +102,13 @@ import {
 const MAX_AVATAR_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DATA_URL_LENGTH = 280_000;
 
+const MAX_RAW_IMAGE_READ_BYTES = 25 * 1024 * 1024;
+
 const readFileAsDataUrl = (file: File): Promise<string> => new Promise((resolve, reject) => {
+  if (file.size > MAX_RAW_IMAGE_READ_BYTES) {
+    reject(new Error('图片文件超过 25 MB 上限，请先压缩后上传'));
+    return;
+  }
   const reader = new FileReader();
   reader.onerror = () => reject(new Error('图片读取失败'));
   reader.onload = () => resolve(String(reader.result));

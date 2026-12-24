@@ -394,6 +394,7 @@ const TavernHardwareLorebookPanel: React.FC = () => {
           <div
             role="dialog"
             aria-modal="true"
+            data-allow-scroll="true"
             onClick={(event) => event.stopPropagation()}
             className="max-h-[86vh] supports-[height:100dvh]:max-h-[86dvh] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl border border-pink-200/90 bg-white/[0.98] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] shadow-2xl backdrop-blur-xl"
           >

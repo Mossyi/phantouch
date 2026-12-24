@@ -178,6 +178,16 @@ export const isOpenAiReasoningSamplingLockedForRequest = (
   return hasActiveEffort && gptMajor !== undefined && Number(gptMajor) >= 5;
 };
 
+/**
+ * Wave 68 (ST staging openai.js 对齐):
+ * xAI `api.x.ai` 的 Grok 4 / Grok 3 Mini 推理模型拒绝 `presence_penalty` / `frequency_penalty` / `stop`（HTTP 400）。
+ */
+export const isXaiPenaltyAndStopLockedForRequest = (rawUrl: string, model?: string): boolean => {
+  if (!/(?:^|\/\/)(?:api\.)?x\.ai\b/i.test(rawUrl)) return false;
+  const trimmedModel = (model || '').trim();
+  return /(?:^|\/)(?:grok-4(?:[-_.]|$)|grok-3-mini(?:[-_.]|$))/i.test(trimmedModel);
+};
+
 export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmUsageStats | undefined => {
   if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) return undefined;
   const u = rawUsage as Record<string, any>;
@@ -217,7 +227,7 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
 
 const shouldDropExtraParams = (status: number, responseText: string): boolean => {
   if (status !== 400 && status !== 422) return false;
-  return /reasoning_effort|verbosity|modalities|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported|not supported/i.test(String(responseText || ''));
+  return /reasoning_effort|verbosity|modalities|top_k|min_p|repetition_penalty|presence_penalty|frequency_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported|not supported/i.test(String(responseText || ''));
 };
 
 const extractOpenAiTextContent = (content: unknown): string | undefined => {
@@ -1979,10 +1989,11 @@ export class LLMClient {
       ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
     };
     const isClaude5Locked = isClaude5SamplingLockedModel(this.config.model);
-    const penalties: Partial<Record<PenaltyParameterKey, number>> = (useResponsesApi || isClaude5Locked)
+    const isXaiLocked = isXaiPenaltyAndStopLockedForRequest(rawUrl, this.config.model);
+    const penalties: Partial<Record<PenaltyParameterKey, number>> = (useResponsesApi || isClaude5Locked || isXaiLocked)
       ? {}
       : { ...samplingPenaltyFields(this.generation) };
-    let activeStop = useResponsesApi
+    let activeStop = (useResponsesApi || isXaiLocked)
       ? []
       : [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
     const hwNames = this.hardwareToolsEnabled ? new Set(LLM_TOOLS.map((t) => t.function.name)) : null;
@@ -2050,6 +2061,8 @@ export class LLMClient {
             model: this.config.model || 'doubao-seed-2.1-lite',
             input: convertChatMessagesToResponsesInput(wireMessages),
             max_output_tokens: this.generation.maxTokens,
+            // Wave 68: OpenAI 官方 Responses API 默认关闭服务端 30 天留存保护隐私（允许 customBody 显式覆写）
+            ...(isOfficialOpenAiResp ? { store: false } : {}),
             ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
             ...(includeTopP ? { top_p: this.generation.topP } : {}),
             ...(responsesReasoning ? { reasoning: responsesReasoning } : {}),
@@ -2437,8 +2450,13 @@ export class LLMClient {
       ...(callCtx.customTools || []).filter((t) => !hwNames || !hwNames.has(String((t as any)?.function?.name || ''))),
     ];
     const isClaude5StreamLocked = isClaude5SamplingLockedModel(this.config.model);
-    const penalties: Partial<Record<PenaltyParameterKey, number>> = isClaude5StreamLocked ? {} : { ...samplingPenaltyFields(this.generation) };
-    let activeStop = [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
+    const isXaiStreamLocked = isXaiPenaltyAndStopLockedForRequest(rawUrl, this.config.model);
+    const penalties: Partial<Record<PenaltyParameterKey, number>> = (isClaude5StreamLocked || isXaiStreamLocked)
+      ? {}
+      : { ...samplingPenaltyFields(this.generation) };
+    let activeStop = isXaiStreamLocked
+      ? []
+      : [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
     const isStreamMaxCompletionModel = isOpenAiMaxCompletionModelForRequest(rawUrl, this.config.model);
     let useMaxCompletionTokens = !compiledInstruct && isStreamMaxCompletionModel;
     let includeTemperature = !isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
@@ -2802,6 +2820,7 @@ export class LLMClient {
         model: this.config.model || 'doubao-seed-2.1-lite',
         input: convertChatMessagesToResponsesInput(sanitizeOpenAiWireMessages(messages)),
         max_output_tokens: this.generation.maxTokens,
+        ...(isOfficialOpenAiStreamResp ? { store: false } : {}),
         ...(includeStreamTemp ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
         ...(includeStreamTemp && typeof this.generation.topP === 'number' ? { top_p: this.generation.topP } : {}),
         stream: true,
