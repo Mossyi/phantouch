@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { Check, Code, Copy, Download, Pencil, RefreshCw, RotateCcw, Sparkles, Square, X } from 'lucide-react';
 import type { TavernDiagnosticReport } from '../../core/tavern/tavernDiagnostics';
 import { TAVERN_HOTKEY_BINDINGS, TAVERN_MARKDOWN_HOTKEY_BINDINGS } from '../../core/tavern/tavernHotkeys';
+import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
+import { isNonComposingEnter } from '../../utils/ime';
 
 export interface TavernEditMessageModalProps {
   open: boolean;
@@ -83,10 +85,20 @@ export const TavernEditMessageModal: React.FC<TavernEditMessageModalProps> = ({
           readOnly={pending}
           value={content}
           onChange={(event) => { setCopyNotice(''); onChangeContent(event.target.value); }}
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && isNonComposingEnter(event) && !pending && content.trim()) {
+              event.preventDefault();
+              onCommit();
+            }
+          }}
           rows={5}
           data-allow-scroll="true"
           className="mt-3 max-h-[40vh] w-full resize-none overflow-y-auto rounded-2xl border border-pink-100 bg-slate-50/60 p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
         />
+        <div className="mt-1 flex items-center justify-between text-[9.5px] font-mono text-slate-400">
+          <span>{content.length} 字 · ~{estimateTavernTokenCount(content)} tok</span>
+          <span>Ctrl+Enter 快速保存</span>
+        </div>
         {saveError && (
           <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
             <p role="alert">{saveError}</p>

@@ -233,6 +233,10 @@ export interface TavernGenerationConfig {
   candidateCount?: number;
   /** ST 1.19 `openai.js: assistant_impersonation`：AI 代写玩家回复时的开头引导预填文本（支持宏） */
   assistantImpersonationPrefill?: string;
+  /** Wave 70 (ST openai.js: new_chat_prompt)：全局自定义新对话开场系统锚点（支持 {{char}}/{{user}} 宏，预设未覆写时兜底） */
+  newChatPrompt?: string;
+  /** Wave 70 (ST openai.js: group_nudge_prompt)：全局自定义群聊轮次催促提示词（支持 {{char}}/{{user}} 宏，预设未覆写时兜底） */
+  groupNudgePrompt?: string;
   /** ST 1.19 `power-user.js: chat_truncation`：长对话首屏默认渲染的最近楼层数（20..500，默认 50） */
   chatDisplayTruncation?: number;
   /** ST 1.19 `world-info.js: world_info_budget_cap`：多本世界书合计总 Token 预算封顶（0 = 不限；512..32768） */
@@ -618,6 +622,12 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(typeof raw.assistantImpersonationPrefill === 'string' && raw.assistantImpersonationPrefill.trim()
       ? { assistantImpersonationPrefill: raw.assistantImpersonationPrefill.slice(0, 1_000) }
+      : {}),
+    ...(typeof raw.newChatPrompt === 'string' && raw.newChatPrompt.trim()
+      ? { newChatPrompt: raw.newChatPrompt.trim().slice(0, 1_000) }
+      : {}),
+    ...(typeof raw.groupNudgePrompt === 'string' && raw.groupNudgePrompt.trim()
+      ? { groupNudgePrompt: raw.groupNudgePrompt.trim().slice(0, 1_000) }
       : {}),
     ...(raw.chatDisplayTruncation !== undefined
       ? { chatDisplayTruncation: finiteNumber(raw.chatDisplayTruncation, 50, 20, 500, 0) }

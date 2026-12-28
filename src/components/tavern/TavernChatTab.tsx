@@ -4487,6 +4487,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     ),
     [activeCard.id, allQuickReplySets, activeQuickReplySessionKey],
   );
+  const activeQuickRepliesRef = useRef(activeQuickReplies);
+  activeQuickRepliesRef.current = activeQuickReplies;
+  const handleQuickReplyClickRef = useRef<((item: ResolvedTavernQuickReply) => void) | null>(null);
 
   const sandboxLorebookEntries = useMemo(() => {
     const out: Array<{
@@ -4607,6 +4610,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     }
     void handleSend(resolved.text);
   };
+  handleQuickReplyClickRef.current = handleQuickReplyClick;
 
   const saveStoryPlay = (next: StoryPlayState) => {
     const library = branchLibraryRef.current;
@@ -4995,7 +4999,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const playerContext = buildTavernPlayerPromptContext(store.getPlayerProfile(), activeCard.id);
     const activeGroupModel = store.getTavernModelConfig().provider === 'system' ? llmConfig.model : store.getTavernModelConfig().model;
     const activeScenePresetFormats = getActivePresetNudgePrompts(loadTavernJailbreakConfig(), activeGroupModel);
-    const groupNudgePrompt = activeScenePresetFormats.groupNudgePrompt;
+    const groupNudgePrompt = activeScenePresetFormats.groupNudgePrompt || currentGen.groupNudgePrompt;
     const groupAppendBlock = participants.length > 1
       ? buildGroupAppendContext({
           speaker: effectiveSpeaker,
@@ -5103,7 +5107,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           mutedIds: mutedGroupIds,
           generationMode: groupChatSettings.generationMode,
           macroContext: effectiveMacroCtx,
-          groupNudgePrompt: activeScenePresetFormats.groupNudgePrompt,
+          groupNudgePrompt: activeScenePresetFormats.groupNudgePrompt || currentGen.groupNudgePrompt,
           joinPrefix: groupChatSettings.joinPrefix,
           joinSuffix: groupChatSettings.joinSuffix,
           groupScenario: groupChatSettings.groupScenario,
@@ -5595,8 +5599,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       : undefined;
     const scenePresetNudges = getActivePresetNudgePrompts(currentJailbreakConfig, activeModelId);
     const rawNewChatBoundary = participants.length > 1
-      ? (scenePresetNudges.newGroupChatPrompt || scenePresetNudges.newChatPrompt)
-      : scenePresetNudges.newChatPrompt;
+      ? (scenePresetNudges.newGroupChatPrompt || scenePresetNudges.newChatPrompt || currentGenerationConfig.newChatPrompt)
+      : (scenePresetNudges.newChatPrompt || currentGenerationConfig.newChatPrompt);
     const expandedNewChatBoundary = rawNewChatBoundary
       ? expandTavernMacros(rawNewChatBoundary, effectiveJbMacroCtx).trim()
       : '';
@@ -5788,8 +5792,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       cachingAtDepth: channelCfg.cachingAtDepth,
             enableWebSearch: channelCfg.enableWebSearch,
             openAiServiceTier: channelCfg.openAiServiceTier,
+            openAiTokenLimitParameter: channelCfg.openAiTokenLimitParameter,
             enableGeminiUrlContext: channelCfg.enableGeminiUrlContext,
             geminiMediaResolution: channelCfg.geminiMediaResolution,
+            requestImageAspectRatio: channelCfg.requestImageAspectRatio,
             enableLogprobs: channelCfg.enableLogprobs,
             excludeBodyParams: channelCfg.excludeBodyParams,
             openRouterMiddleOut: channelCfg.openRouterMiddleOut,
@@ -7097,6 +7103,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         if (lastMsg) {
           event.preventDefault();
           stableMsgHandlers.onSaveCheckpoint(lastMsg);
+        }
+        return;
+      }
+      if (action.startsWith('quick_reply_') && !isLoadingRef.current) {
+        const slotIdx = Number(action.slice('quick_reply_'.length)) - 1;
+        const qrItem = activeQuickRepliesRef.current[slotIdx];
+        if (qrItem && handleQuickReplyClickRef.current) {
+          event.preventDefault();
+          handleQuickReplyClickRef.current(qrItem);
         }
       }
     };
@@ -9926,8 +9941,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         }
         if (!requestAlive()) return;
       }
-      const expandedNewChatPrompt = !isOOC && presetFormats.newChatPrompt
-        ? expandTavernMacros(presetFormats.newChatPrompt, turnMacroCtxWithOutlets).trim()
+      const effectiveNewChatPrompt = presetFormats.newChatPrompt || currentGenerationConfig.newChatPrompt;
+      const expandedNewChatPrompt = !isOOC && effectiveNewChatPrompt
+        ? expandTavernMacros(effectiveNewChatPrompt, turnMacroCtxWithOutlets).trim()
         : '';
       const prependNewChatPrompt = <T extends { role: 'user' | 'assistant' | 'system'; content: string }>(list: T[]): Array<T | { id: string; timestamp: number; role: 'system'; content: string }> => (
         expandedNewChatPrompt && list[0]?.content !== expandedNewChatPrompt
@@ -10506,8 +10522,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       cachingAtDepth: channelCfg.cachingAtDepth,
                 enableWebSearch: channelCfg.enableWebSearch,
                 openAiServiceTier: channelCfg.openAiServiceTier,
+                openAiTokenLimitParameter: channelCfg.openAiTokenLimitParameter,
                 enableGeminiUrlContext: channelCfg.enableGeminiUrlContext,
                 geminiMediaResolution: channelCfg.geminiMediaResolution,
+                requestImageAspectRatio: channelCfg.requestImageAspectRatio,
                 enableLogprobs: channelCfg.enableLogprobs,
                 excludeBodyParams: channelCfg.excludeBodyParams,
                 openRouterMiddleOut: channelCfg.openRouterMiddleOut,

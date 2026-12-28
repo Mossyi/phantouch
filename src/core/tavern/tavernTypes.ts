@@ -365,10 +365,14 @@ export interface TavernModelConfig {
   enableWebSearch?: boolean;
   /** Wave 69 (ST 1.20+): OpenAI 官方服务层级（flex 省 50% 账单 / priority 低延迟） */
   openAiServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
+  /** Wave 70 (ST openai.js): 手动指定输出上限参数名（auto / max_tokens / max_completion_tokens） */
+  openAiTokenLimitParameter?: 'auto' | 'max_tokens' | 'max_completion_tokens';
   /** Wave 69 (ST 1.20+): Gemini 2.5/3 原生 url_context 网页直读工具 */
   enableGeminiUrlContext?: boolean;
   /** Wave 69 (ST 1.20+): Gemini 多模态媒体分辨率档位（low 可省 ~70% 图片 Token） */
   geminiMediaResolution?: 'low' | 'medium' | 'high';
+  /** Wave 70 (ST openai.js): Gemini 原生内联生图画幅比（1:1 / 16:9 / 9:16 / 4:3 / 3:4） */
+  requestImageAspectRatio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
   /** ST 1.19 逐词 Logprobs 采样概率开关（OpenAI 兼容接口） */
   enableLogprobs?: boolean;
   /** ST 1.19 原生 Tool Calling 开关（掷骰/变量/资料库检索，纯文字安全隔离） */

@@ -451,9 +451,15 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
     ...(raw.openAiServiceTier === 'auto' || raw.openAiServiceTier === 'default' || raw.openAiServiceTier === 'flex' || raw.openAiServiceTier === 'priority'
       ? { openAiServiceTier: raw.openAiServiceTier }
       : {}),
+    ...(raw.openAiTokenLimitParameter === 'auto' || raw.openAiTokenLimitParameter === 'max_tokens' || raw.openAiTokenLimitParameter === 'max_completion_tokens'
+      ? { openAiTokenLimitParameter: raw.openAiTokenLimitParameter }
+      : {}),
     ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
     ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
       ? { geminiMediaResolution: raw.geminiMediaResolution }
+      : {}),
+    ...(raw.requestImageAspectRatio === '1:1' || raw.requestImageAspectRatio === '16:9' || raw.requestImageAspectRatio === '9:16' || raw.requestImageAspectRatio === '4:3' || raw.requestImageAspectRatio === '3:4'
+      ? { requestImageAspectRatio: raw.requestImageAspectRatio }
       : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),

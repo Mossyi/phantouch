@@ -67,9 +67,11 @@ export interface LlmGenerationOptions {
   cachingAtDepth?: number;
   enableWebSearch?: boolean;
   openAiServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
+  openAiTokenLimitParameter?: 'auto' | 'max_tokens' | 'max_completion_tokens';
   enableGeminiUrlContext?: boolean;
   geminiMediaResolution?: 'low' | 'medium' | 'high';
   requestInlineImages?: boolean;
+  requestImageAspectRatio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
   enableLogprobs?: boolean;
   excludeBodyParams?: string[];
   openRouterMiddleOut?: 'auto' | 'on' | 'off';
@@ -359,11 +361,17 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(raw.openAiServiceTier === 'auto' || raw.openAiServiceTier === 'default' || raw.openAiServiceTier === 'flex' || raw.openAiServiceTier === 'priority'
       ? { openAiServiceTier: raw.openAiServiceTier }
       : {}),
+    ...(raw.openAiTokenLimitParameter === 'auto' || raw.openAiTokenLimitParameter === 'max_tokens' || raw.openAiTokenLimitParameter === 'max_completion_tokens'
+      ? { openAiTokenLimitParameter: raw.openAiTokenLimitParameter }
+      : {}),
     ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
     ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
       ? { geminiMediaResolution: raw.geminiMediaResolution }
       : {}),
     ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
+    ...(raw.requestImageAspectRatio === '1:1' || raw.requestImageAspectRatio === '16:9' || raw.requestImageAspectRatio === '9:16' || raw.requestImageAspectRatio === '4:3' || raw.requestImageAspectRatio === '3:4'
+      ? { requestImageAspectRatio: raw.requestImageAspectRatio }
+      : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.openRouterMiddleOut === 'auto' || raw.openRouterMiddleOut === 'on' || raw.openRouterMiddleOut === 'off'
       ? { openRouterMiddleOut: raw.openRouterMiddleOut }
@@ -1302,6 +1310,7 @@ export class LLMClient {
           enableGeminiUrlContext: this.generation.enableGeminiUrlContext,
           geminiMediaResolution: this.generation.geminiMediaResolution,
           requestInlineImages: this.generation.requestInlineImages,
+          requestImageAspectRatio: this.generation.requestImageAspectRatio,
           excludeBodyParams: this.generation.excludeBodyParams,
           customHeaders: expandedCustomHeaders,
           customBody: expandedCustomBody,
@@ -2014,7 +2023,11 @@ export class LLMClient {
       ...(callCtx.customTools || []).filter((t) => !hwNames || !hwNames.has(String((t as any)?.function?.name || ''))),
     ];
     const isArkPlanResponses = isVolcengineArkPlanApiBaseUrl(rawUrl);
-    const isOpenAiMaxCompletionModel = isOpenAiMaxCompletionModelForRequest(rawUrl, this.config.model);
+    const isOpenAiMaxCompletionModel = this.generation.openAiTokenLimitParameter === 'max_completion_tokens'
+      ? true
+      : this.generation.openAiTokenLimitParameter === 'max_tokens'
+        ? false
+        : isOpenAiMaxCompletionModelForRequest(rawUrl, this.config.model);
     const isOpenAiReasoningSamplingLocked = isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
     let useMaxCompletionTokens = !useResponsesApi && !compiledInstruct && isOpenAiMaxCompletionModel;
     let includeTemperature = !(useResponsesApi && isArkPlanResponses) && !isOpenAiReasoningSamplingLocked;
@@ -2471,7 +2484,11 @@ export class LLMClient {
     let activeStop = isXaiStreamLocked
       ? []
       : [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
-    const isStreamMaxCompletionModel = isOpenAiMaxCompletionModelForRequest(rawUrl, this.config.model);
+    const isStreamMaxCompletionModel = this.generation.openAiTokenLimitParameter === 'max_completion_tokens'
+      ? true
+      : this.generation.openAiTokenLimitParameter === 'max_tokens'
+        ? false
+        : isOpenAiMaxCompletionModelForRequest(rawUrl, this.config.model);
     let useMaxCompletionTokens = !compiledInstruct && isStreamMaxCompletionModel;
     let includeTemperature = !isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
     let includeTopP = includeTemperature;

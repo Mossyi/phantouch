@@ -115,6 +115,8 @@ export interface NativeAdapterCallParams {
   geminiMediaResolution?: 'low' | 'medium' | 'high';
   /** ST 1.19 `openai.js: request_images`：请求原生多模态生图返回（Gemini responseModalities / OpenRouter modalities） */
   requestInlineImages?: boolean;
+  /** Wave 70 (ST openai.js): Gemini 原生内联生图画幅比（imageConfig.aspectRatio） */
+  requestImageAspectRatio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
   /** ST 1.19 请求体参数排除黑名单（如对 o1/o3 或中转剔除 temperature / top_p / frequency_penalty） */
   excludeBodyParams?: string[];
   customHeaders?: Record<string, string>;
@@ -1186,6 +1188,9 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     maxOutputTokens: effectiveMaxOutputTokens,
     ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 4) } : {}),
     ...(params.requestInlineImages === true ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
+    ...(params.requestInlineImages === true && params.requestImageAspectRatio
+      ? { imageConfig: { aspectRatio: params.requestImageAspectRatio } }
+      : {}),
     ...(params.geminiMediaResolution === 'low'
       ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' }
       : params.geminiMediaResolution === 'medium'

@@ -30,8 +30,10 @@ export interface TavernConnectionProfile {
   cachingAtDepth?: number;
   enableWebSearch?: boolean;
   openAiServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
+  openAiTokenLimitParameter?: 'auto' | 'max_tokens' | 'max_completion_tokens';
   enableGeminiUrlContext?: boolean;
   geminiMediaResolution?: 'low' | 'medium' | 'high';
+  requestImageAspectRatio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
   enableLogprobs?: boolean;
   enableToolCalling?: boolean;
   excludeBodyParams?: string[];
@@ -293,9 +295,15 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(raw.openAiServiceTier === 'auto' || raw.openAiServiceTier === 'default' || raw.openAiServiceTier === 'flex' || raw.openAiServiceTier === 'priority'
       ? { openAiServiceTier: raw.openAiServiceTier }
       : {}),
+    ...(raw.openAiTokenLimitParameter === 'auto' || raw.openAiTokenLimitParameter === 'max_tokens' || raw.openAiTokenLimitParameter === 'max_completion_tokens'
+      ? { openAiTokenLimitParameter: raw.openAiTokenLimitParameter }
+      : {}),
     ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
     ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
       ? { geminiMediaResolution: raw.geminiMediaResolution }
+      : {}),
+    ...(raw.requestImageAspectRatio === '1:1' || raw.requestImageAspectRatio === '16:9' || raw.requestImageAspectRatio === '9:16' || raw.requestImageAspectRatio === '4:3' || raw.requestImageAspectRatio === '3:4'
+      ? { requestImageAspectRatio: raw.requestImageAspectRatio }
       : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),
@@ -496,8 +504,10 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   cachingAtDepth: profile.cachingAtDepth,
   enableWebSearch: profile.enableWebSearch,
   openAiServiceTier: profile.openAiServiceTier,
+  openAiTokenLimitParameter: profile.openAiTokenLimitParameter,
   enableGeminiUrlContext: profile.enableGeminiUrlContext,
   geminiMediaResolution: profile.geminiMediaResolution,
+  requestImageAspectRatio: profile.requestImageAspectRatio,
   enableLogprobs: profile.enableLogprobs,
   enableToolCalling: profile.enableToolCalling,
   excludeBodyParams: profile.excludeBodyParams ? [...profile.excludeBodyParams] : undefined,

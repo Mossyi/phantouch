@@ -393,7 +393,7 @@ test('Wave 64 P1 #12-#16: Midnight Neon CSS contrast, DelimitedListInput dirtyRe
   const delimSrc = readRepo('src/components/tavern/DelimitedListInput.tsx');
   assert.ok(delimSrc.includes('dirtyRef') && delimSrc.includes('arraysEqual'), 'DelimitedListInput must guard against no-op blur commits');
 
-  const apiGenSrc = readRepo('src/components/tavern/TavernApiGenerationSection.tsx');
+  const apiGenSrc = readRepo('src/components/tavern/TavernApiGenerationSection.tsx') + '\n' + readRepo('src/components/tavern/TavernApiGenWorldInfoAndGuardPanel.tsx');
   const apiAppSrc = readRepo('src/components/tavern/TavernApiAppearanceSection.tsx');
   const apiImgSrc = readRepo('src/components/tavern/TavernApiImageSection.tsx');
   assert.ok(apiGenSrc.includes('reasoningSeparator'), 'TavernApiGenerationSection must expose reasoningSeparator editor');

@@ -8,7 +8,16 @@ export type TavernHotkeyAction =
   | 'impersonate'
   | 'open_search'
   | 'quick_checkpoint'
-  | 'toggle_hotkey_help';
+  | 'toggle_hotkey_help'
+  | 'quick_reply_1'
+  | 'quick_reply_2'
+  | 'quick_reply_3'
+  | 'quick_reply_4'
+  | 'quick_reply_5'
+  | 'quick_reply_6'
+  | 'quick_reply_7'
+  | 'quick_reply_8'
+  | 'quick_reply_9';
 
 export interface TavernHotkeyBinding {
   action: TavernHotkeyAction;
@@ -27,6 +36,7 @@ export const TAVERN_HOTKEY_BINDINGS: readonly TavernHotkeyBinding[] = [
   { action: 'impersonate', keys: 'Alt + I', label: 'AI 代我回复', description: '根据当前人设替玩家起草下一句台词' },
   { action: 'open_search', keys: 'Ctrl + F / Alt + F', label: '搜索对话', description: '打开站内消息搜词面板' },
   { action: 'quick_checkpoint', keys: 'Alt + B', label: '快捷检查点', description: '在当前最新楼层打下检查点快照' },
+  { action: 'quick_reply_1', keys: 'Alt + 1 ~ 9', label: '快捷回复触发', description: '一键触发快捷回复栏第 1–9 个按钮（无弹窗且未生成时生效）' },
   { action: 'toggle_hotkey_help', keys: 'Alt + K / ?', label: '快捷键速查', description: '打开或关闭本快捷键速查弹窗（亦支持 /hotkeys）' },
 ];
 
@@ -104,6 +114,7 @@ export const matchTavernHotkeyAction = (
     if (lower === 'c') return 'continue_last';
     if (lower === 'i') return 'impersonate';
     if (lower === 'b') return 'quick_checkpoint';
+    if (!ctx.isLoading && /^[1-9]$/.test(key)) return `quick_reply_${key}` as TavernHotkeyAction;
     if (!ctx.isLoading && key === 'ArrowLeft') return 'swipe_prev';
     if (!ctx.isLoading && key === 'ArrowRight') return 'swipe_next';
     return null;

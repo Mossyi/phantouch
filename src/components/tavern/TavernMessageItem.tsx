@@ -414,6 +414,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   const [editingThinking, setEditingThinking] = React.useState(false);
   const [thinkingDraft, setThinkingDraft] = React.useState('');
   const [savingThinking, setSavingThinking] = React.useState(false);
+  const [copiedThinking, setCopiedThinking] = React.useState(false);
   const [manualSandboxOpen, setManualSandboxOpen] = React.useState(false);
   const [showOriginalToggle, setShowOriginalToggle] = React.useState(false);
   const [showMoreActions, setShowMoreActions] = React.useState(false);
@@ -721,6 +722,24 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
                 </span>
               </button>
+              {thinkingOpen && !editingThinking && Boolean(msg.thinking?.trim()) && (
+                <button
+                  type="button"
+                  data-copy-thinking-btn="true"
+                  title="复制思考过程"
+                  onClick={() => {
+                    const text = msg.thinking?.trim() || '';
+                    if (!text || typeof navigator === 'undefined' || !navigator.clipboard) return;
+                    void navigator.clipboard.writeText(text).then(() => {
+                      setCopiedThinking(true);
+                      window.setTimeout(() => setCopiedThinking(false), 1600);
+                    }).catch(() => {});
+                  }}
+                  className="rounded-md p-1 opacity-70 hover:opacity-100 hover:bg-black/5"
+                >
+                  {copiedThinking ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                </button>
+              )}
               {onEditThinking && thinkingOpen && !editingThinking && (
                 <button
                   type="button"
@@ -1525,6 +1544,15 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               )}
               {typeof msg.usage?.tokensPerSec === 'number' && msg.usage.tokensPerSec > 0 && (
                 <span>{msg.usage.tokensPerSec} t/s</span>
+              )}
+              {typeof msg.usage?.model === 'string' && msg.usage.model.trim() && (
+                <span
+                  data-msg-model-badge="true"
+                  title={`生成模型：${msg.usage.model}`}
+                  className={`max-w-[140px] truncate rounded px-1 py-0.2 ${showImmersive ? 'bg-white/10 text-rose-100/85' : 'bg-slate-100 text-slate-500'}`}
+                >
+                  🤖 {msg.usage.model.replace(/^[^/]+\//, '')}
+                </span>
               )}
               {msg.usage?.finishReason === 'length' && (
                 <span className={`rounded px-1 py-0.5 font-sans font-bold ${showImmersive ? 'bg-amber-500/25 text-amber-200' : 'bg-amber-100 text-amber-700'}`}>

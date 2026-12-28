@@ -114,19 +114,33 @@ export const TavernApiAdvancedModelSection: React.FC<Record<string, any>> = ({
                         <span><strong>原生联网搜索 (Web Search)</strong>：Gemini 自动启用 Google Search 引用、Claude 挂载 web_search、OpenRouter 挂载 web 插件。</span>
                       </label>
                       {(config.protocol || 'openai') === 'openai' && (
-                        <div className="flex flex-wrap items-center gap-2 pl-5 text-[10px] text-indigo-900">
-                          <span className="font-bold">OpenAI 服务层级 (service_tier):</span>
-                          <select
-                            value={config.openAiServiceTier || ''}
-                            onChange={(e) => setConfig({ ...config, openAiServiceTier: (e.target.value || undefined) as any })}
-                            className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-900"
-                          >
-                            <option value="">默认不发送</option>
-                            <option value="auto">auto（自动）</option>
-                            <option value="default">default（标准）</option>
-                            <option value="flex">flex（弹性省 50% 费用）</option>
-                            <option value="priority">priority（低延迟优先）</option>
-                          </select>
+                        <div className="space-y-1.5 pl-5 text-[10px] text-indigo-900">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold">OpenAI 服务层级 (service_tier):</span>
+                            <select
+                              value={config.openAiServiceTier || ''}
+                              onChange={(e) => setConfig({ ...config, openAiServiceTier: (e.target.value || undefined) as any })}
+                              className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-900"
+                            >
+                              <option value="">默认不发送</option>
+                              <option value="auto">auto（自动）</option>
+                              <option value="default">default（标准）</option>
+                              <option value="flex">flex（弹性省 50% 费用）</option>
+                              <option value="priority">priority（低延迟优先）</option>
+                            </select>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold">输出上限参数名 (token_limit_parameter):</span>
+                            <select
+                              value={config.openAiTokenLimitParameter || 'auto'}
+                              onChange={(e) => setConfig({ ...config, openAiTokenLimitParameter: e.target.value === 'auto' ? undefined : e.target.value as any })}
+                              className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-900"
+                            >
+                              <option value="auto">auto（按模型自动识别）</option>
+                              <option value="max_tokens">强制 max_tokens</option>
+                              <option value="max_completion_tokens">强制 max_completion_tokens</option>
+                            </select>
+                          </div>
                         </div>
                       )}
                       {(config.protocol || 'openai') === 'gemini' && (
@@ -151,6 +165,21 @@ export const TavernApiAdvancedModelSection: React.FC<Record<string, any>> = ({
                               <option value="low">low（省 ~70% 图片 Token）</option>
                               <option value="medium">medium（均衡）</option>
                               <option value="high">high（高清细节）</option>
+                            </select>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold">Gemini 内联生图画幅 (aspectRatio):</span>
+                            <select
+                              value={config.requestImageAspectRatio || ''}
+                              onChange={(e) => setConfig({ ...config, requestImageAspectRatio: (e.target.value || undefined) as any })}
+                              className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-900"
+                            >
+                              <option value="">默认画幅</option>
+                              <option value="1:1">1:1（方形）</option>
+                              <option value="16:9">16:9（横屏场景 CG）</option>
+                              <option value="9:16">9:16（竖屏角色立绘）</option>
+                              <option value="4:3">4:3</option>
+                              <option value="3:4">3:4</option>
                             </select>
                           </div>
                         </div>

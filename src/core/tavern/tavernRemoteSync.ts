@@ -236,6 +236,10 @@ interface SyncedPresetsPayload {
   autoBgSwitch?: boolean;
   dataBankDocs?: unknown[];
   globalVariables?: Record<string, string>;
+  /** Wave 70: 补全群聊模板、作者注释模板与快捷菜单置顶工具三端云同步 */
+  groupTemplates?: unknown[];
+  authorNoteTemplates?: unknown[];
+  quickMenuPins?: string[];
   updatedAt: number;
 }
 
@@ -683,6 +687,24 @@ const buildLocalItemPayload = async (
       autoBgSwitch: isAutoBackgroundSwitchEnabled(),
       dataBankDocs: await import('./tavernDataBank').then((m) => m.loadTavernDataBankDocs()).catch(() => []),
       globalVariables: await import('./tavernVariables').then((m) => m.loadGlobalTavernVariables()).catch(() => ({})),
+      groupTemplates: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_group_template_v1') || '[]');
+          return Array.isArray(parsed) ? parsed : [];
+        } catch { return []; }
+      })(),
+      authorNoteTemplates: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_an_templates_v1') || '[]');
+          return Array.isArray(parsed) ? parsed : [];
+        } catch { return []; }
+      })(),
+      quickMenuPins: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_quick_menu_pins_v1') || '[]');
+          return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+        } catch { return []; }
+      })(),
       updatedAt: Date.now(),
     };
     return { payload, updatedAt: payload.updatedAt };
@@ -1610,6 +1632,22 @@ export const pullTavernDataFromNas = async (
                 const varMod = await import('./tavernVariables');
                 runWithoutSyncEcho(() => varMod.saveGlobalTavernVariables(remotePresets.globalVariables!));
               }
+              if (Array.isArray(remotePresets.groupTemplates)) {
+                try {
+                  localStorage.setItem('ycy_tavern_group_template_v1', JSON.stringify(remotePresets.groupTemplates.slice(0, 60)));
+                } catch {}
+              }
+              if (Array.isArray(remotePresets.authorNoteTemplates)) {
+                try {
+                  localStorage.setItem('ycy_tavern_an_templates_v1', JSON.stringify(remotePresets.authorNoteTemplates.slice(0, 60)));
+                } catch {}
+              }
+              if (Array.isArray(remotePresets.quickMenuPins)) {
+                try {
+                  const cleanPins = [...new Set(remotePresets.quickMenuPins.filter((x): x is string => typeof x === 'string' && x.trim().length > 0))].slice(0, 24);
+                  localStorage.setItem('ycy_tavern_quick_menu_pins_v1', JSON.stringify(cleanPins));
+                } catch {}
+              }
             } else {
               const mergeItemsByUpdatedAt = <T extends { id: string; updatedAt?: number }>(
                 localList: readonly T[],
@@ -1725,6 +1763,40 @@ export const pullTavernDataFromNas = async (
                   }
                 }
                 if (changed) runWithoutSyncEcho(() => varMod.saveGlobalTavernVariables(mergedGlobals));
+              }
+              if (Array.isArray(remotePresets.groupTemplates) && remotePresets.groupTemplates.length > 0) {
+                try {
+                  const localList = JSON.parse(localStorage.getItem('ycy_tavern_group_template_v1') || '[]');
+                  const base = Array.isArray(localList) ? localList : [];
+                  const seen = new Set(base.map((it: any) => String(it?.id || it?.name || '')));
+                  const merged = [...base];
+                  for (const r of remotePresets.groupTemplates as any[]) {
+                    const k = String(r?.id || r?.name || '');
+                    if (k && !seen.has(k)) { seen.add(k); merged.push(r); }
+                  }
+                  localStorage.setItem('ycy_tavern_group_template_v1', JSON.stringify(merged.slice(0, 60)));
+                } catch {}
+              }
+              if (Array.isArray(remotePresets.authorNoteTemplates) && remotePresets.authorNoteTemplates.length > 0) {
+                try {
+                  const localList = JSON.parse(localStorage.getItem('ycy_tavern_an_templates_v1') || '[]');
+                  const base = Array.isArray(localList) ? localList : [];
+                  const seen = new Set(base.map((it: any) => String(it?.id || it?.title || '')));
+                  const merged = [...base];
+                  for (const r of remotePresets.authorNoteTemplates as any[]) {
+                    const k = String(r?.id || r?.title || '');
+                    if (k && !seen.has(k)) { seen.add(k); merged.push(r); }
+                  }
+                  localStorage.setItem('ycy_tavern_an_templates_v1', JSON.stringify(merged.slice(0, 60)));
+                } catch {}
+              }
+              if (Array.isArray(remotePresets.quickMenuPins) && remotePresets.quickMenuPins.length > 0) {
+                try {
+                  const localList = JSON.parse(localStorage.getItem('ycy_tavern_quick_menu_pins_v1') || '[]');
+                  const base = Array.isArray(localList) ? localList.filter((x: unknown): x is string => typeof x === 'string') : [];
+                  const merged = [...new Set([...base, ...remotePresets.quickMenuPins.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)])].slice(0, 24);
+                  localStorage.setItem('ycy_tavern_quick_menu_pins_v1', JSON.stringify(merged));
+                } catch {}
               }
             }
             result.presetsRestored += 1;
