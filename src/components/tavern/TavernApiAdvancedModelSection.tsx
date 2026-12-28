@@ -113,6 +113,48 @@ export const TavernApiAdvancedModelSection: React.FC<Record<string, any>> = ({
                         />
                         <span><strong>原生联网搜索 (Web Search)</strong>：Gemini 自动启用 Google Search 引用、Claude 挂载 web_search、OpenRouter 挂载 web 插件。</span>
                       </label>
+                      {(config.protocol || 'openai') === 'openai' && (
+                        <div className="flex flex-wrap items-center gap-2 pl-5 text-[10px] text-indigo-900">
+                          <span className="font-bold">OpenAI 服务层级 (service_tier):</span>
+                          <select
+                            value={config.openAiServiceTier || ''}
+                            onChange={(e) => setConfig({ ...config, openAiServiceTier: (e.target.value || undefined) as any })}
+                            className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-900"
+                          >
+                            <option value="">默认不发送</option>
+                            <option value="auto">auto（自动）</option>
+                            <option value="default">default（标准）</option>
+                            <option value="flex">flex（弹性省 50% 费用）</option>
+                            <option value="priority">priority（低延迟优先）</option>
+                          </select>
+                        </div>
+                      )}
+                      {(config.protocol || 'openai') === 'gemini' && (
+                        <div className="space-y-1.5 pl-5 text-[10px] text-indigo-900">
+                          <label className="flex items-start gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={config.enableGeminiUrlContext === true}
+                              onChange={(event) => setConfig({ ...config, enableGeminiUrlContext: event.target.checked || undefined })}
+                              className="mt-0.5 h-3.5 w-3.5 accent-indigo-600"
+                            />
+                            <span><strong>Gemini URL Context 网页直读</strong>：允许 Gemini 2.5/3 直接抓取并阅读对话中粘贴的网页链接（无工具调用时生效）。</span>
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold">Gemini 多模态分辨率 (mediaResolution):</span>
+                            <select
+                              value={config.geminiMediaResolution || ''}
+                              onChange={(e) => setConfig({ ...config, geminiMediaResolution: (e.target.value || undefined) as any })}
+                              className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-900"
+                            >
+                              <option value="">默认（跟随模型）</option>
+                              <option value="low">low（省 ~70% 图片 Token）</option>
+                              <option value="medium">medium（均衡）</option>
+                              <option value="high">high（高清细节）</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
                       <label className="flex items-start gap-2 text-[10.5px] text-indigo-900 cursor-pointer">
                         <input
                           type="checkbox"

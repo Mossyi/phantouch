@@ -54,8 +54,11 @@ const KNOWN_TAVERN_MACRO_NAMES = new Set([
   'getvar', 'setvar', 'addvar', 'incvar', 'decvar', 'hasvar', 'deletevar', 'var',
   'getglobalvar', 'setglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'hasglobalvar', 'deleteglobalvar', 'globalvar',
   'get_message_variable', 'outlet', 'group', 'groupnotmuted', 'charifnotgroup', 'notchar',
-  'if', 'else', 'endif', '/if', '?', 'calc', 'banned', 'bias', 'anchorsbefore', 'anchorsafter',
+  'if', 'else', 'elseif', 'elif', 'endif', '/if', '?', 'calc', 'banned', 'bias', 'anchorsbefore', 'anchorsafter',
   'wiBefore', 'wiAfter', 'wibefore', 'wiafter', 'authorsnote', 'summary', 'chat_index', 'arg',
+  'api', 'isgroup', 'chartags', 'mesid', 'lastreasoning', 'ismobile', 'chatlength', 'messagecount',
+  'activeworldbooks', 'defaultexpression', 'lastexpression', 'availableexpressions', 'asset', 'img',
+  'hasextension', 'charversion', 'char_version', 'charcreator', 'char_creator', 'space', 'version', 'swipecount',
 ]);
 
 const normalizeMacroHead = (rawInner: string): { head: string; arg: string } => {

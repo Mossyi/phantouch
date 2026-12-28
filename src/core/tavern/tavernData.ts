@@ -448,6 +448,13 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
       ? { cachingAtDepth: Math.min(10, Math.max(0, Math.round(Number(raw.cachingAtDepth)))) }
       : {}),
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
+    ...(raw.openAiServiceTier === 'auto' || raw.openAiServiceTier === 'default' || raw.openAiServiceTier === 'flex' || raw.openAiServiceTier === 'priority'
+      ? { openAiServiceTier: raw.openAiServiceTier }
+      : {}),
+    ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
+    ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
+      ? { geminiMediaResolution: raw.geminiMediaResolution }
+      : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),
     ...(Number.isFinite(Number(raw.toolRecursionLimit)) && Number(raw.toolRecursionLimit) >= 1

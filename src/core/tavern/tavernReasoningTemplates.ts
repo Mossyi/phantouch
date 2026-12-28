@@ -5,6 +5,7 @@ export const TAVERN_REASONING_TEMPLATE_KEY = 'ycy_tavern_reasoning_template_v1';
 export type TavernReasoningPresetId =
   | 'auto'
   | 'think_xml'
+  | 'think_xml_compact'
   | 'thought_xml'
   | 'gemma4'
   | 'openai_harmony'
@@ -26,8 +27,9 @@ export interface TavernReasoningTemplateConfig {
   includeInContextDepth: number;
 }
 
-export const BUILTIN_REASONING_TEMPLATES: Record<Exclude<TavernReasoningPresetId, 'auto' | 'custom'>, { label: string; prefix: string; suffix: string }> = {
+export const BUILTIN_REASONING_TEMPLATES: Record<Exclude<TavernReasoningPresetId, 'auto' | 'custom'>, { label: string; prefix: string; suffix: string; compact?: boolean }> = {
   think_xml: { label: 'DeepSeek / Qwen (<think>)', prefix: '<think>', suffix: '</think>' },
+  think_xml_compact: { label: 'Think XML 紧凑无换行 (ST 1.20)', prefix: '<think>', suffix: '</think>', compact: true },
   thought_xml: { label: 'Gemini / Claude (<thought>)', prefix: '<thought>', suffix: '</thought>' },
   gemma4: { label: 'Gemma 4 (<|channel>thought)', prefix: '<|channel>thought\n', suffix: '<channel|>' },
   openai_harmony: {
@@ -62,6 +64,7 @@ export const normalizeTavernReasoningTemplateConfig = (value: unknown): TavernRe
   const presetId: TavernReasoningPresetId = (
     raw.presetId === 'auto'
     || raw.presetId === 'think_xml'
+    || raw.presetId === 'think_xml_compact'
     || raw.presetId === 'thought_xml'
     || raw.presetId === 'gemma4'
     || raw.presetId === 'openai_harmony'
@@ -242,9 +245,12 @@ export const applyReasoningBackInjectionToMessages = <T extends { role: string; 
     const thoughtSnippet = transformed.trim().slice(0, 1_500);
     if (!thoughtSnippet || msg.content.includes(prefix)) return msg;
     const separator = typeof config.separator === 'string' ? config.separator : '\n';
+    const isCompact = config.presetId === 'think_xml_compact';
     return {
       ...msg,
-      content: `${prefix}\n${thoughtSnippet}\n${suffix}${separator}${msg.content}`,
+      content: isCompact
+        ? `${prefix}${thoughtSnippet}${suffix}${separator}${msg.content}`
+        : `${prefix}\n${thoughtSnippet}\n${suffix}${separator}${msg.content}`,
     };
   });
 };

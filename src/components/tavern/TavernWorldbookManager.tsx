@@ -292,13 +292,19 @@ export const TavernWorldbookManager: React.FC = () => {
         scanDepth: String(normalizedBook.scanDepth),
         tokenBudget: String(normalizedBook.tokenBudget),
       });
-      // Wave 46: ST 1.19 世界书重命名自动同步更新关联角色卡的 worldBookName
+      // Wave 46/69: ST 1.20 世界书重命名自动同步更新关联角色卡的 worldBookName 与 primaryWorldName
       if (normalizedBook.name && normalizedBook.name !== prevBookName) {
         const store = TavernStore.getInstance();
-        const linkedCards = store.getCards().filter((card) => card.linkedWorldbookId === normalizedBook.id);
+        const linkedCards = store.getCards().filter(
+          (card) => card.linkedWorldbookId === normalizedBook.id || (prevBookName && card.primaryWorldName === prevBookName),
+        );
         if (linkedCards.length > 0) {
           void Promise.all(
-            linkedCards.map((card) => store.patchCardInPlaceAsync(card.id, (cur) => ({ ...cur, worldBookName: normalizedBook.name }))),
+            linkedCards.map((card) => store.patchCardInPlaceAsync(card.id, (cur) => ({
+              ...cur,
+              ...(cur.linkedWorldbookId === normalizedBook.id ? { worldBookName: normalizedBook.name } : {}),
+              ...(prevBookName && cur.primaryWorldName === prevBookName ? { primaryWorldName: normalizedBook.name } : {}),
+            }))),
           ).then(() => {
             setAvailableCards(store.getCards());
             setNotice(`已重命名世界书并同步更新 ${linkedCards.length} 张关联角色卡`);

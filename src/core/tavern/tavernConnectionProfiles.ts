@@ -29,6 +29,9 @@ export interface TavernConnectionProfile {
   /** Wave 59: ST 可配置 Prompt 缓存滚动深度（0..10，默认 2） */
   cachingAtDepth?: number;
   enableWebSearch?: boolean;
+  openAiServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
+  enableGeminiUrlContext?: boolean;
+  geminiMediaResolution?: 'low' | 'medium' | 'high';
   enableLogprobs?: boolean;
   enableToolCalling?: boolean;
   excludeBodyParams?: string[];
@@ -42,7 +45,7 @@ export interface TavernConnectionProfile {
   /** ST 1.19 `connection-manager`：切换方案时联动的正则预设 ID */
   boundRegexPresetId?: string;
   /** ST 1.19 `connection-manager`：切换方案时联动的思维链模板 ID */
-  boundReasoningTemplateId?: 'auto' | 'think_xml' | 'thought_xml' | 'gemma4' | 'openai_harmony' | 'zh_bracket' | 'custom';
+  boundReasoningTemplateId?: 'auto' | 'think_xml' | 'think_xml_compact' | 'thought_xml' | 'gemma4' | 'openai_harmony' | 'zh_bracket' | 'custom';
   /** ST 1.19 `connection-manager`：切换方案时联动的全局自定义停止词 */
   boundStoppingStrings?: string[];
   /** ST 1.19 `connection-manager`：切换方案时联动的开头引导（Start Reply With / userPromptBias） */
@@ -287,6 +290,13 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(promptCacheTtl ? { promptCacheTtl } : {}),
     ...(cachingAtDepth !== undefined ? { cachingAtDepth } : {}),
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
+    ...(raw.openAiServiceTier === 'auto' || raw.openAiServiceTier === 'default' || raw.openAiServiceTier === 'flex' || raw.openAiServiceTier === 'priority'
+      ? { openAiServiceTier: raw.openAiServiceTier }
+      : {}),
+    ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
+    ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
+      ? { geminiMediaResolution: raw.geminiMediaResolution }
+      : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),
     ...(excludeBodyParams && excludeBodyParams.length > 0 ? { excludeBodyParams } : {}),
@@ -485,6 +495,9 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   promptCacheTtl: profile.promptCacheTtl,
   cachingAtDepth: profile.cachingAtDepth,
   enableWebSearch: profile.enableWebSearch,
+  openAiServiceTier: profile.openAiServiceTier,
+  enableGeminiUrlContext: profile.enableGeminiUrlContext,
+  geminiMediaResolution: profile.geminiMediaResolution,
   enableLogprobs: profile.enableLogprobs,
   enableToolCalling: profile.enableToolCalling,
   excludeBodyParams: profile.excludeBodyParams ? [...profile.excludeBodyParams] : undefined,

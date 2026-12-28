@@ -2273,6 +2273,18 @@ export const runTavernSlashExecutor = async (
         },
         promptButtons: openSlashButtonsDialog,
         promptInput: openSlashInputDialog,
+        getActivePresetName: () => {
+          const cfg = loadTavernJailbreakConfig();
+          return resolveActiveTavernJailbreakPreset(cfg).preset?.name || cfg.presets.find((p) => p.id === cfg.activePresetId)?.name || '';
+        },
+        getWorldbookState: (query) => {
+          const q = query.trim().toLowerCase();
+          if (!q) return null;
+          const books = loadTavernWorldbooks();
+          const hit = books.find((b) => b.name.toLowerCase() === q) || books.find((b) => b.name.toLowerCase().includes(q));
+          return hit ? hit.enabled : null;
+        },
+        getChatMessageCount: () => messagesRef.current.filter((m) => !m.hiddenFromAi).length,
       });
       return !result.handled ? '无法解析斜杠命令' : result.abortedReason;
       } catch (error) {

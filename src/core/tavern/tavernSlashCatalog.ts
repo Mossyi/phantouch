@@ -161,6 +161,12 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'api', usage: '/api', description: 'ST 查询当前生效的 API 协议渠道名并写入 {{pipe}}', insertText: '/api', category: 'prompt' },
   { name: 'model', usage: '/model [模型名]', description: 'ST 查询当前模型名或热切当前通道模型名称', insertText: '/model', category: 'prompt' },
   { name: 'reasoning-toggle', usage: '/reasoning-toggle', description: 'ST 一键切换全局思维链默认展开/折叠状态', insertText: '/reasoning-toggle', category: 'chat' },
+  { name: 'preset-get', usage: '/preset-get', description: 'ST 1.20 读取当前激活破甲/编排预设名到 {{pipe}}', insertText: '/preset-get', category: 'prompt' },
+  { name: 'world-state', usage: '/world-state <世界书名>', description: 'ST 1.20 查询指定世界书启停状态（true/false）到 {{pipe}}', insertText: '/world-state ', category: 'prompt' },
+  { name: 'inject-get', usage: '/inject-get <id>', description: 'ST 1.20 读取指定 ID 临时 /inject 注入正文到 {{pipe}}', insertText: '/inject-get ', category: 'prompt' },
+  { name: 'reasoning-clear', usage: '/reasoning-clear', description: 'ST 1.20 一键清空最新 AI 回复的思维链', insertText: '/reasoning-clear', category: 'chat' },
+  { name: 'chat-count', usage: '/chat-count', description: 'ST 1.20 统计当前对话有效楼层数到 {{pipe}}', insertText: '/chat-count', category: 'script' },
+  { name: 'swipe-count', usage: '/swipe-count', description: 'ST 1.20 统计最新 AI 回复候选总数到 {{pipe}}', insertText: '/swipe-count', category: 'script' },
   { name: 'hotkeys', usage: '/hotkeys', description: '打开键盘快捷键速查表', insertText: '/hotkeys', category: 'chat' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
@@ -331,6 +337,12 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/note-freq', insertText: '/note-freq 2', description: 'ST 1.20 动态设置作者注释注入频率（每 1..20 轮）' },
   { kind: 'command', token: '/note-role', insertText: '/note-role system', description: 'ST 1.20 动态切换作者注释注入角色（system/user/assistant）' },
   { kind: 'command', token: '/chat-jump', insertText: '/chat-jump 1', description: 'ST 1.20 滚动并高亮定位至指定对话楼层（支持负数倒数）' },
+  { kind: 'command', token: '/preset-get', insertText: '/preset-get', description: 'ST 1.20 读取当前激活破甲预设名到 {{pipe}}' },
+  { kind: 'command', token: '/world-state', insertText: '/world-state ', description: 'ST 1.20 查询指定世界书当前是否启用（true/false）' },
+  { kind: 'command', token: '/inject-get', insertText: '/inject-get ', description: 'ST 1.20 读取指定 ID 临时注入的正文到 {{pipe}}' },
+  { kind: 'command', token: '/reasoning-clear', insertText: '/reasoning-clear', description: 'ST 1.20 清空最新 AI 回复的思维链' },
+  { kind: 'command', token: '/chat-count', insertText: '/chat-count', description: 'ST 1.20 统计当前会话有效消息楼层数到 {{pipe}}' },
+  { kind: 'command', token: '/swipe-count', insertText: '/swipe-count', description: 'ST 1.20 统计最新 AI 回复候选总数到 {{pipe}}' },
   { kind: 'command', token: '/help', insertText: '/help', description: '查看全部斜杠命令说明' },
 ];
 
@@ -355,6 +367,10 @@ export const MACRO_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'macro', token: '{{lastExpression}}', insertText: '{{lastExpression}}', description: '当前角色最新立绘情绪' },
   { kind: 'macro', token: '{{availableExpressions}}', insertText: '{{availableExpressions}}', description: '当前角色已上传的全部可用情绪列表' },
   { kind: 'macro', token: '{{api}}', insertText: '{{api}}', description: 'ST 1.20 当前生效的 API 协议渠道名' },
+  { kind: 'macro', token: '{{isGroup}}', insertText: '{{isGroup}}', description: 'ST 1.20 当前是否为多人剧场群聊（true/false）' },
+  { kind: 'macro', token: '{{charTags}}', insertText: '{{charTags}}', description: 'ST 1.20 当前角色卡的全部标签（逗号分隔）' },
+  { kind: 'macro', token: '{{mesId}}', insertText: '{{mesId}}', description: 'ST 1.20 最新一条消息的楼层索引（0 起）' },
+  { kind: 'macro', token: '{{lastReasoning}}', insertText: '{{lastReasoning}}', description: 'ST 1.20 最新一条 AI 消息的思维链正文' },
 ];
 
 export interface TavernAutocompleteContextOptions {

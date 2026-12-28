@@ -5,7 +5,7 @@ import {
 } from './tavernConnectionProfiles';
 import type { TavernCustomTtsConfig } from './tavernCustomTts';
 import type { TavernJailbreakConfig } from './tavernJailbreak';
-import type { TavernCharacterCard, TavernModelConfig } from './tavernTypes';
+import type { TavernCharacterCard, TavernModelConfig, TavernReasoningEffort } from './tavernTypes';
 
 export const TAVERN_CARD_OVERRIDES_KEY = 'ycy_tavern_card_overrides_v1';
 
@@ -24,6 +24,12 @@ export interface TavernCardOverride {
   cfgScale?: number;
   /** ST 1.19 `cfg-scale.js` 角色级独立负向提示词覆盖（为空则跟随全局通道） */
   negativePrompt?: string;
+  /** Wave 69: 角色专属独立生成温度覆盖（0..2，留空跟随全局采样器） */
+  temperature?: number;
+  /** Wave 69: 角色专属最大输出 Token 覆盖（128..65536，留空跟随全局采样器） */
+  maxTokens?: number;
+  /** Wave 69: 角色专属思考/推理强度覆盖（留空跟随全局通道） */
+  reasoningEffort?: TavernReasoningEffort;
 }
 
 export type TavernCardOverrideMap = Record<string, TavernCardOverride>;
@@ -55,7 +61,28 @@ export const normalizeTavernCardOverride = (value: unknown): TavernCardOverride 
   const negativePrompt = typeof raw.negativePrompt === 'string' && raw.negativePrompt.trim()
     ? raw.negativePrompt.trim().slice(0, 1_000)
     : undefined;
-  if (!profileId && !presetId && !customTtsVoiceId && !customTtsRefAudioPath && !customTtsPromptText && cfgScale === undefined && !negativePrompt) {
+  const rawTemp = Number(raw.temperature);
+  const temperature = raw.temperature !== undefined && raw.temperature !== '' && raw.temperature !== null && Number.isFinite(rawTemp) && rawTemp >= 0
+    ? Math.round(Math.min(2, Math.max(0, rawTemp)) * 100) / 100
+    : undefined;
+  const rawMaxTok = Number(raw.maxTokens);
+  const maxTokens = raw.maxTokens !== undefined && raw.maxTokens !== '' && raw.maxTokens !== null && Number.isFinite(rawMaxTok) && rawMaxTok >= 128
+    ? Math.min(65_536, Math.max(128, Math.round(rawMaxTok)))
+    : undefined;
+  const reasoningEffort: TavernReasoningEffort | undefined = (
+    raw.reasoningEffort === 'none'
+    || raw.reasoningEffort === 'minimal'
+    || raw.reasoningEffort === 'low'
+    || raw.reasoningEffort === 'medium'
+    || raw.reasoningEffort === 'high'
+    || raw.reasoningEffort === 'xhigh'
+    || raw.reasoningEffort === 'max'
+  ) ? raw.reasoningEffort : undefined;
+  if (
+    !profileId && !presetId && !customTtsVoiceId && !customTtsRefAudioPath && !customTtsPromptText
+    && cfgScale === undefined && !negativePrompt
+    && temperature === undefined && maxTokens === undefined && !reasoningEffort
+  ) {
     return null;
   }
   return {
@@ -66,6 +93,9 @@ export const normalizeTavernCardOverride = (value: unknown): TavernCardOverride 
     ...(customTtsPromptText ? { customTtsPromptText } : {}),
     ...(cfgScale !== undefined ? { cfgScale } : {}),
     ...(negativePrompt ? { negativePrompt } : {}),
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   };
 };
 

@@ -67,6 +67,10 @@ export interface TavernMacroContext {
   availableExpressions?: string[];
   group?: string[];
   groupNotMuted?: string[];
+  /** Wave 69: ST 1.20 `{{isGroup}}` / `{{charTags}}` / `{{lastReasoning}}` */
+  isGroup?: boolean;
+  charTags?: string[];
+  lastReasoning?: string;
   model?: string;
   /** Wave 68: ST 1.20 `{{api}}` 当前生效 API 协议名（默认回退 source） */
   api?: string;
@@ -660,6 +664,19 @@ export const expandTavernMacros = (
   if (context.model !== undefined) result = result.replace(/\{\{model\}\}/gi, () => context.model || '');
   const resolvedApi = context.api ?? context.source;
   if (resolvedApi !== undefined) result = result.replace(/\{\{api\}\}/gi, () => resolvedApi || '');
+  const resolvedIsGroup = context.isGroup !== undefined
+    ? Boolean(context.isGroup)
+    : Boolean(context.group && context.group.length > 1);
+  result = result.replace(/\{\{isGroup\}\}/gi, () => (resolvedIsGroup ? 'true' : 'false'));
+  if (context.charTags !== undefined) {
+    result = result.replace(/\{\{charTags\}\}/gi, () => context.charTags!.filter(Boolean).join(', '));
+  }
+  if (context.lastMessageId !== undefined) {
+    result = result.replace(/\{\{mesId\}\}/gi, () => String(context.lastMessageId));
+  }
+  if (context.lastReasoning !== undefined) {
+    result = result.replace(/\{\{lastReasoning\}\}/gi, () => stashUntrustedChatText(context.lastReasoning || ''));
+  }
   const resolvedIsMobile = context.isMobile !== undefined
     ? Boolean(context.isMobile)
     : (typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth <= 768 : false);
@@ -1713,4 +1730,8 @@ export const TAVERN_MACRO_CATALOG: readonly TavernMacroCatalogEntry[] = [
   { id: 'str_transform', category: 'format', syntax: '{{upper::文本}} / {{lower::文本}} / {{replace::原文::旧::新}}', insertText: '{{upper::}}', label: '大小写与文本替换', description: 'Macros 2.0 内联字符串大小写转换、反转与字面替换', sampleExpr: '{{upper::hello}} / {{replace::abc::b::Z}}' },
   { id: 'comment', category: 'format', syntax: '{{// 注释内容}}', insertText: '{{// 备注}}', label: '隐藏注释', description: '仅作者可见，发送模型前自动剥离', sampleExpr: '可见正文{{// 这段不会发给模型}}' },
   { id: 'api', category: 'chat', syntax: '{{api}}', insertText: '{{api}}', label: '当前 API 协议', description: 'ST 1.20 返回当前生效的 API 协议渠道名（如 OpenAI / Anthropic / Gemini）', sampleExpr: '{{api}}' },
+  { id: 'isGroup', category: 'chat', syntax: '{{isGroup}}', insertText: '{{isGroup}}', label: '是否群聊模式', description: 'ST 1.20 当前是否为多人剧场群聊（true / false）', sampleExpr: '{{isGroup}}' },
+  { id: 'charTags', category: 'character', syntax: '{{charTags}}', insertText: '{{charTags}}', label: '角色卡标签', description: 'ST 1.20 当前角色卡的全部标签列表（逗号分隔）', sampleExpr: '{{charTags}}' },
+  { id: 'mesId', category: 'chat', syntax: '{{mesId}}', insertText: '{{mesId}}', label: '最新消息 ID', description: 'ST 1.20 最新一条消息的楼层索引（{{lastMessageId}} 别名）', sampleExpr: '{{mesId}}' },
+  { id: 'lastReasoning', category: 'chat', syntax: '{{lastReasoning}}', insertText: '{{lastReasoning}}', label: '最新思维链', description: 'ST 1.20 读取最新一条 AI 回复的思考过程正文', sampleExpr: '{{lastReasoning}}' },
 ];

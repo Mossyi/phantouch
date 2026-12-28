@@ -66,6 +66,9 @@ export interface LlmGenerationOptions {
   promptCacheTtl?: '5m' | '1h';
   cachingAtDepth?: number;
   enableWebSearch?: boolean;
+  openAiServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
+  enableGeminiUrlContext?: boolean;
+  geminiMediaResolution?: 'low' | 'medium' | 'high';
   requestInlineImages?: boolean;
   enableLogprobs?: boolean;
   excludeBodyParams?: string[];
@@ -227,7 +230,7 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
 
 const shouldDropExtraParams = (status: number, responseText: string): boolean => {
   if (status !== 400 && status !== 422) return false;
-  return /reasoning_effort|verbosity|modalities|top_k|min_p|repetition_penalty|presence_penalty|frequency_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported|not supported/i.test(String(responseText || ''));
+  return /reasoning_effort|service_tier|verbosity|modalities|top_k|min_p|repetition_penalty|presence_penalty|frequency_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported|not supported/i.test(String(responseText || ''));
 };
 
 const extractOpenAiTextContent = (content: unknown): string | undefined => {
@@ -353,6 +356,13 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
       ? { cachingAtDepth: Math.min(10, Math.max(0, Math.round(Number(raw.cachingAtDepth)))) }
       : {}),
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
+    ...(raw.openAiServiceTier === 'auto' || raw.openAiServiceTier === 'default' || raw.openAiServiceTier === 'flex' || raw.openAiServiceTier === 'priority'
+      ? { openAiServiceTier: raw.openAiServiceTier }
+      : {}),
+    ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
+    ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
+      ? { geminiMediaResolution: raw.geminiMediaResolution }
+      : {}),
     ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.openRouterMiddleOut === 'auto' || raw.openRouterMiddleOut === 'on' || raw.openRouterMiddleOut === 'off'
@@ -1289,6 +1299,8 @@ export class LLMClient {
           promptCacheTtl: this.generation.promptCacheTtl,
       cachingAtDepth: this.generation.cachingAtDepth,
           enableWebSearch: this.generation.enableWebSearch,
+          enableGeminiUrlContext: this.generation.enableGeminiUrlContext,
+          geminiMediaResolution: this.generation.geminiMediaResolution,
           requestInlineImages: this.generation.requestInlineImages,
           excludeBodyParams: this.generation.excludeBodyParams,
           customHeaders: expandedCustomHeaders,
@@ -2063,6 +2075,7 @@ export class LLMClient {
             max_output_tokens: this.generation.maxTokens,
             // Wave 68: OpenAI 官方 Responses API 默认关闭服务端 30 天留存保护隐私（允许 customBody 显式覆写）
             ...(isOfficialOpenAiResp ? { store: false } : {}),
+            ...(isOfficialOpenAiResp && this.generation.openAiServiceTier ? { service_tier: this.generation.openAiServiceTier } : {}),
             ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
             ...(includeTopP ? { top_p: this.generation.topP } : {}),
             ...(responsesReasoning ? { reasoning: responsesReasoning } : {}),
@@ -2098,6 +2111,7 @@ export class LLMClient {
               ...(useMaxCompletionTokens
                 ? { max_completion_tokens: this.generation.maxTokens }
                 : { max_tokens: this.generation.maxTokens }),
+              ...(includeExtraParams && isOfficialOpenAiResp && this.generation.openAiServiceTier ? { service_tier: this.generation.openAiServiceTier } : {}),
               ...penalties,
               ...(activeStop.length > 0 ? { stop: activeStop } : {}),
               ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
@@ -2523,6 +2537,9 @@ export class LLMClient {
             ...(useMaxCompletionTokens
               ? { max_completion_tokens: this.generation.maxTokens }
               : { max_tokens: this.generation.maxTokens }),
+            ...(includeExtraParams && /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl) && this.generation.openAiServiceTier
+              ? { service_tier: this.generation.openAiServiceTier }
+              : {}),
             ...penalties,
             ...(activeStop.length > 0 ? { stop: activeStop } : {}),
             stream: true,
@@ -2821,6 +2838,7 @@ export class LLMClient {
         input: convertChatMessagesToResponsesInput(sanitizeOpenAiWireMessages(messages)),
         max_output_tokens: this.generation.maxTokens,
         ...(isOfficialOpenAiStreamResp ? { store: false } : {}),
+        ...(isOfficialOpenAiStreamResp && this.generation.openAiServiceTier ? { service_tier: this.generation.openAiServiceTier } : {}),
         ...(includeStreamTemp ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
         ...(includeStreamTemp && typeof this.generation.topP === 'number' ? { top_p: this.generation.topP } : {}),
         stream: true,

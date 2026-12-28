@@ -109,6 +109,10 @@ export interface NativeAdapterCallParams {
   cachingAtDepth?: number;
   /** ST 1.19 联网搜索开关（Gemini google_search / Anthropic web_search_20250305 / OpenRouter web plugin） */
   enableWebSearch?: boolean;
+  /** Wave 69 (ST 1.20+): Gemini 2.5/3 原生 url_context 网页直读工具 */
+  enableGeminiUrlContext?: boolean;
+  /** Wave 69 (ST 1.20+): Gemini 多模态媒体分辨率档位（MEDIA_RESOLUTION_LOW / MEDIUM / HIGH） */
+  geminiMediaResolution?: 'low' | 'medium' | 'high';
   /** ST 1.19 `openai.js: request_images`：请求原生多模态生图返回（Gemini responseModalities / OpenRouter modalities） */
   requestInlineImages?: boolean;
   /** ST 1.19 请求体参数排除黑名单（如对 o1/o3 或中转剔除 temperature / top_p / frequency_penalty） */
@@ -1182,6 +1186,13 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     maxOutputTokens: effectiveMaxOutputTokens,
     ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 4) } : {}),
     ...(params.requestInlineImages === true ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
+    ...(params.geminiMediaResolution === 'low'
+      ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' }
+      : params.geminiMediaResolution === 'medium'
+        ? { mediaResolution: 'MEDIA_RESOLUTION_MEDIUM' }
+        : params.geminiMediaResolution === 'high'
+          ? { mediaResolution: 'MEDIA_RESOLUTION_HIGH' }
+          : {}),
   };
 
   if (isGemini3 && params.reasoningEffort && params.reasoningEffort !== 'none') {
@@ -1227,9 +1238,12 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     }
   }
   const hasGeminiFunctionDeclarations = existingTools.some((t: any) => Array.isArray(t?.functionDeclarations) && t.functionDeclarations.length > 0);
-  // Gemini v1beta 不支持 functionDeclarations 与 google_search 混用（否则直接 400）
+  // Gemini v1beta 不支持 functionDeclarations 与 google_search / url_context 混用（否则直接 400）
   if (params.enableWebSearch && !hasGeminiFunctionDeclarations && !existingTools.some((t: any) => t?.google_search || t?.googleSearch)) {
     existingTools.push({ google_search: {} });
+  }
+  if (params.enableGeminiUrlContext && !hasGeminiFunctionDeclarations && !existingTools.some((t: any) => t?.url_context || t?.urlContext)) {
+    existingTools.push({ url_context: {} });
   }
   const safeGeminiCustomBody = params.customBody && typeof params.customBody === 'object' && !Array.isArray(params.customBody)
     ? Object.fromEntries(

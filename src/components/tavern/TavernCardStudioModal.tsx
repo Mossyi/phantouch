@@ -1390,6 +1390,60 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                       className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
                     />
                   </label>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <label className="block text-[9.5px] font-bold text-slate-700">
+                      角色专属温度 (0~2)
+                      <input
+                        type="number"
+                        step="0.05"
+                        min={0}
+                        max={2}
+                        value={cardOverride.temperature ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          patchOverride({ temperature: raw !== '' ? Number(raw) : undefined });
+                        }}
+                        placeholder="跟随全局"
+                        className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                      />
+                    </label>
+                    <label className="block text-[9.5px] font-bold text-slate-700">
+                      角色最大输出 Token
+                      <input
+                        type="number"
+                        step="128"
+                        min={128}
+                        max={65536}
+                        value={cardOverride.maxTokens ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          patchOverride({ maxTokens: raw !== '' ? Number(raw) : undefined });
+                        }}
+                        placeholder="跟随全局"
+                        className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                      />
+                    </label>
+                    <label className="block text-[9.5px] font-bold text-slate-700">
+                      角色思考强度覆写
+                      <select
+                        value={cardOverride.reasoningEffort ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          patchOverride({ reasoningEffort: (raw || undefined) as any });
+                        }}
+                        className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-700"
+                      >
+                        <option value="">跟随全局通道</option>
+                        <option value="none">none（关闭）</option>
+                        <option value="minimal">minimal</option>
+                        <option value="low">low</option>
+                        <option value="medium">medium</option>
+                        <option value="high">high</option>
+                        <option value="xhigh">xhigh</option>
+                        <option value="max">max</option>
+                      </select>
+                    </label>
+                  </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <label className="block text-[9.5px] font-bold text-slate-700">
                       角色专属 CFG 引导系数（ST cfg-scale，0.5~5.0）

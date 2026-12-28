@@ -2967,6 +2967,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         ? Object.keys(activeCard.expressions).filter((k) => Boolean(activeCard.expressions?.[k as TavernEmotionKey]?.trim()))
         : [],
       ...(groupMemberNames ? { group: groupMemberNames, groupNotMuted: groupNotMutedNames } : {}),
+      isGroup: isGroupScene,
+      charTags: activeCard.tags || [],
+      lastReasoning: lastChar?.thinking?.trim() || '',
       model: activeModel || '',
       isMobile: typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent),
       pickSeed: `${activeCard.id}::${branchLibraryRef.current?.activeSessionId || 'main'}`,
@@ -5760,7 +5763,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         apiKey: channelCustom ? channelCfg.apiKey : llmConfig.apiKey,
         baseUrl: channelCustom ? channelCfg.baseUrl : llmConfig.baseUrl,
         model: channelModel,
-        temperature: currentGenerationConfig.temperature,
+        temperature: sceneCardOverride?.temperature ?? currentGenerationConfig.temperature,
         selectedPersonaId: 'custom',
       }, {
         hardwareToolsEnabled: false,
@@ -5768,7 +5771,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         hiddenOutputTags: attemptCompiled.stripTags,
         generation: {
           topP: currentGenerationConfig.topP,
-          maxTokens: currentGenerationConfig.maxTokens,
+          maxTokens: sceneCardOverride?.maxTokens ?? currentGenerationConfig.maxTokens,
           frequencyPenalty: currentGenerationConfig.frequencyPenalty,
           presencePenalty: currentGenerationConfig.presencePenalty,
           historyMessages: Math.max(1, attemptFit.messages.length),
@@ -5776,7 +5779,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           ...(attemptStops.length > 0 ? { stop: attemptStops.slice(0, 4) } : {}),
           ...(channelCustom ? {
             protocol: channelCfg.protocol,
-            reasoningEffort: channelCfg.reasoningEffort,
+            reasoningEffort: sceneCardOverride?.reasoningEffort ?? channelCfg.reasoningEffort,
             verbosity: channelCfg.verbosity,
             requestImageResolution: channelCfg.requestImageResolution,
             thinkingBudget: channelCfg.thinkingBudget,
@@ -5784,6 +5787,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             promptCacheTtl: channelCfg.promptCacheTtl,
       cachingAtDepth: channelCfg.cachingAtDepth,
             enableWebSearch: channelCfg.enableWebSearch,
+            openAiServiceTier: channelCfg.openAiServiceTier,
+            enableGeminiUrlContext: channelCfg.enableGeminiUrlContext,
+            geminiMediaResolution: channelCfg.geminiMediaResolution,
             enableLogprobs: channelCfg.enableLogprobs,
             excludeBodyParams: channelCfg.excludeBodyParams,
             openRouterMiddleOut: channelCfg.openRouterMiddleOut,
@@ -10466,7 +10472,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             apiKey: channelCustom ? channelCfg.apiKey : turnSystemConfig.apiKey,
             baseUrl: channelCustom ? channelCfg.baseUrl : turnSystemConfig.baseUrl,
             model: channelCustom ? channelCfg.model : turnSystemConfig.model,
-            temperature: currentGenerationConfig.temperature,
+            temperature: (typeof getTavernCardOverride === 'function' ? getTavernCardOverride(activeCard.id)?.temperature : undefined) ?? currentGenerationConfig.temperature,
             selectedPersonaId: 'custom',
           }, {
             hardwareToolsEnabled: channelCfg.protocol !== 'text_completion' && !useImmersiveStory && Boolean(roundHardwareScope && stillAuthorizedHardware(roundHardwareScope))
@@ -10483,7 +10489,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             hiddenOutputTags: compiled.stripTags,
             generation: {
               topP: currentGenerationConfig.topP,
-              maxTokens: currentGenerationConfig.maxTokens,
+              maxTokens: (typeof getTavernCardOverride === 'function' ? getTavernCardOverride(activeCard.id)?.maxTokens : undefined) ?? currentGenerationConfig.maxTokens,
               historyMessages: Math.max(1, compiledMessagesWithBias.length),
               frequencyPenalty: currentGenerationConfig.frequencyPenalty ?? 0.35,
               presencePenalty: currentGenerationConfig.presencePenalty ?? 0.25,
@@ -10491,7 +10497,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
               ...(effectiveStopStrings.length > 0 ? { stop: effectiveStopStrings } : {}),
               ...(channelCustom ? {
                 protocol: channelCfg.protocol,
-                reasoningEffort: channelCfg.reasoningEffort,
+                reasoningEffort: (typeof getTavernCardOverride === 'function' ? getTavernCardOverride(activeCard.id)?.reasoningEffort : undefined) ?? channelCfg.reasoningEffort,
                 verbosity: channelCfg.verbosity,
                 requestImageResolution: channelCfg.requestImageResolution,
                 thinkingBudget: channelCfg.thinkingBudget,
@@ -10499,6 +10505,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 promptCacheTtl: channelCfg.promptCacheTtl,
       cachingAtDepth: channelCfg.cachingAtDepth,
                 enableWebSearch: channelCfg.enableWebSearch,
+                openAiServiceTier: channelCfg.openAiServiceTier,
+                enableGeminiUrlContext: channelCfg.enableGeminiUrlContext,
+                geminiMediaResolution: channelCfg.geminiMediaResolution,
                 enableLogprobs: channelCfg.enableLogprobs,
                 excludeBodyParams: channelCfg.excludeBodyParams,
                 openRouterMiddleOut: channelCfg.openRouterMiddleOut,
@@ -13815,6 +13824,52 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
               );
             }}
           />
+
+          {!isLoading && messages.length === 0 && (
+            <div
+              data-testid="tavern-empty-chat-guidance"
+              className="mx-1 my-4 rounded-3xl border border-pink-200/80 bg-white/90 p-4 text-center shadow-sm backdrop-blur-md space-y-2.5"
+            >
+              <div className="text-sm font-black text-slate-800">💬 当前对话还没有消息</div>
+              <p className="text-[10.5px] leading-relaxed text-slate-600">
+                {activeCard.firstMessage?.trim()
+                  ? '该会话目前没有消息记录（可能已被清空，或加载了仅含元数据的空会话文件）。你可以直接发言，或一键恢复角色默认开场白。'
+                  : `角色「${activeCard.nickname || activeCard.name}」未配置默认开场白，因此对话从空白开始。你可以在下方直接发言，或让角色先开口。`}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {activeCard.firstMessage?.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const greeting = buildInitialGreetingMessage(activeCard, store.getTavernModelConfig().userName || '旅人', isGroupScene);
+                      const next = [greeting];
+                      messagesRef.current = next;
+                      setMessages(next);
+                      void store.saveSessionAsync(activeCard.id, next);
+                      showFeatureNotice('📜 已插入角色默认开场白');
+                    }}
+                    className="rounded-xl border border-pink-200 bg-pink-50 px-3 py-1.5 text-[10.5px] font-black text-pink-700 hover:bg-pink-100 active:scale-95"
+                  >
+                    📜 插入角色开场白
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSend('（场景开始，请由你先开口展开这一幕。）')}
+                  className="rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-1.5 text-[10.5px] font-black text-white shadow-xs hover:opacity-95 active:scale-95"
+                >
+                  ✨ 让角色先开场
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGuidedBar(true)}
+                  className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-[10.5px] font-bold text-violet-700 hover:bg-violet-100 active:scale-95"
+                >
+                  🎬 写开场导演引导
+                </button>
+              </div>
+            </div>
+          )}
 
           {!isLoading && messages.length === 1 && messages[0]?.role === 'assistant' && (messages[0].candidateReplies?.length || 0) > 1 && (() => {
             const firstMsg = messages[0];

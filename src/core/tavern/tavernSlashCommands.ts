@@ -187,6 +187,12 @@ export interface TavernSlashScriptHost {
   backToMainChat?: () => string | Promise<string>;
   setCardBackground?: (urlOrClear: string) => string;
   jumpToFloor?: (target: string) => string;
+  /** Wave 69 `/preset-get`: 读取当前激活破甲预设名 */
+  getActivePresetName?: () => string;
+  /** Wave 69 `/world-state <书名>`: 查询指定世界书当前启用状态 */
+  getWorldbookState?: (query: string) => boolean | null;
+  /** Wave 69 `/chat-count`: 获取当前会话可见楼层总数 */
+  getChatMessageCount?: () => number;
   /** ST 1.19 `/buttons`：弹出多选按钮交互弹窗，返回所选标签（取消时返回 null） */
   promptButtons?: (prompt: string, labels: string[]) => Promise<string | null> | string | null;
   /** ST 1.19 `/input`：弹出文本输入交互弹窗，返回输入内容（取消时返回 null） */
@@ -1820,18 +1826,98 @@ const runPipelineSegments = async (
       }
 
       case 'listvar': {
-        const localEntries = Object.entries(host.getVariables());
-        const globalEntries = Object.entries(loadGlobalTavernVariables());
-        const lines: string[] = [];
-        if (localEntries.length > 0) {
-          lines.push(`局部变量(${localEntries.length}): ${localEntries.map(([k, v]) => `${k}=${String(v).slice(0, 30)}`).join(', ')}`);
+        // Wave 69 (ST staging a853b08b #6506 对齐): 支持 scope=local|global|all 与 format=text|json，只读不写脏元数据
+        const { named } = parseNamedArgsAndRest(arg);
+        const scope = String(named.scope || 'all').toLowerCase().trim();
+        const format = String(named.format || 'text').toLowerCase().trim();
+        const includeLocal = scope === 'all' || scope === 'local';
+        const includeGlobal = scope === 'all' || scope === 'global';
+        const localEntries = includeLocal ? Object.entries(host.getVariables() || {}) : [];
+        const globalEntries = includeGlobal ? Object.entries(loadGlobalTavernVariables() || {}) : [];
+        if (format === 'json') {
+          const rows = [
+            ...localEntries.map(([key, value]) => ({ key, value, scope: 'local' })),
+            ...globalEntries.map(([key, value]) => ({ key, value, scope: 'global' })),
+          ];
+          state.pipe = JSON.stringify(rows);
+          if (isStandaloneSingle) host.notice(`共 ${rows.length} 个变量（JSON 已输出至管道）`);
+        } else {
+          const lines: string[] = [];
+          if (localEntries.length > 0) {
+            lines.push(`局部变量(${localEntries.length}): ${localEntries.map(([k, v]) => `${k}=${String(v).slice(0, 30)}`).join(', ')}`);
+          }
+          if (globalEntries.length > 0) {
+            lines.push(`全局变量(${globalEntries.length}): ${globalEntries.map(([k, v]) => `${k}=${String(v).slice(0, 30)}`).join(', ')}`);
+          }
+          const summary = lines.length > 0 ? lines.join(' | ') : '当前没有已保存的变量';
+          state.pipe = summary;
+          if (isStandaloneSingle) host.notice(summary);
         }
-        if (globalEntries.length > 0) {
-          lines.push(`全局变量(${globalEntries.length}): ${globalEntries.map(([k, v]) => `${k}=${String(v).slice(0, 30)}`).join(', ')}`);
+        break;
+      }
+
+      case 'preset-get': {
+        const name = host.getActivePresetName ? host.getActivePresetName() : '';
+        state.pipe = name || '';
+        if (isStandaloneSingle) host.notice(name ? `当前激活预设：${name}` : '当前未启用或无法读取预设名称');
+        break;
+      }
+
+      case 'world-state': {
+        const q = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (!q) {
+          host.notice('用法：/world-state <世界书名>');
+          state.pipe = 'false';
+        } else if (host.getWorldbookState) {
+          const res = host.getWorldbookState(q);
+          state.pipe = res === true ? 'true' : 'false';
+          if (isStandaloneSingle) {
+            host.notice(res === null ? `未找到匹配世界书「${q}」` : `世界书「${q}」当前状态：${res ? '已启用' : '已停用'}`);
+          }
+        } else {
+          state.pipe = 'false';
+          if (isStandaloneSingle) host.notice('当前环境不支持 /world-state');
         }
-        const summary = lines.length > 0 ? lines.join(' | ') : '当前没有已保存的变量';
-        state.pipe = summary;
-        if (isStandaloneSingle) host.notice(summary);
+        break;
+      }
+
+      case 'inject-get': {
+        const targetId = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        const sessionKey = host.sessionKey || host.charName || 'default';
+        const list = getTavernPromptInjections(sessionKey);
+        const found = targetId
+          ? list.find((item) => item.id === targetId || item.id.toLowerCase() === targetId.toLowerCase())
+          : list[0];
+        state.pipe = found ? found.text : '';
+        if (isStandaloneSingle) {
+          host.notice(found ? `注入 [${found.id}]：${found.text.slice(0, 120)}` : (targetId ? `未找到注入 ID：${targetId}` : '当前没有生效的临时注入'));
+        }
+        break;
+      }
+
+      case 'reasoning-clear': {
+        if (host.setLastReasoning) {
+          const ok = await host.setLastReasoning('');
+          state.pipe = ok === false ? 'false' : 'true';
+          if (isStandaloneSingle) host.notice(ok === false ? '清空思维链失败' : '🧹 已清空最新 AI 回复的思维链');
+        } else {
+          state.pipe = 'false';
+          host.notice('当前环境不支持 /reasoning-clear');
+        }
+        break;
+      }
+
+      case 'chat-count': {
+        const count = host.getChatMessageCount ? host.getChatMessageCount() : 0;
+        state.pipe = String(Math.max(0, count));
+        if (isStandaloneSingle) host.notice(`当前有效消息数：${state.pipe}`);
+        break;
+      }
+
+      case 'swipe-count': {
+        const count = host.getSwipesList ? host.getSwipesList().length : 0;
+        state.pipe = String(Math.max(0, count));
+        if (isStandaloneSingle) host.notice(`最新 AI 消息候选总数：${state.pipe}`);
         break;
       }
 
