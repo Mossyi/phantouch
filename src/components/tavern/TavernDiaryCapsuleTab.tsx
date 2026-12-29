@@ -5,7 +5,7 @@ import { DiaryCapsuleEngine, DiaryEntry, TimeCapsule } from '../../core/tavern/d
 import { TavernStore } from '../../core/tavern/tavernData';
 import { HapticEngine } from '../../core/haptics/hapticEngine';
 import { BountyQuestEngine } from '../../core/tavern/bountyQuestEngine';
-import { BookOpen, Lock, Unlock, Sparkles, Plus, Calendar, Clock, Star, Trash2, Save } from 'lucide-react';
+import { BookOpen, Lock, Unlock, Plus, Clock, Star, Trash2, Save } from 'lucide-react';
 
 export const TavernDiaryCapsuleTab: React.FC = () => {
   const engine = DiaryCapsuleEngine.getInstance();

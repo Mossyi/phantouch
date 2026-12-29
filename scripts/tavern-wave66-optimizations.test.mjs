@@ -411,8 +411,8 @@ test('Wave 66 #12–#14 (P1): TTS skipSeq, Impersonate combinedImpPrefill, Costu
   assert.match(treeSrc, /fill="var\(--ink-secondary, #64748b\)"/);
 
   const cssSrc = readSrc('src/styles/themes.css');
-  assert.match(cssSrc, /html\[data-theme="neon"\] \.text-indigo-600/);
-  assert.match(cssSrc, /html\[data-theme="neon"\] \.bg-pink-200/);
+  assert.match(cssSrc, /html\[data-theme="neon"\] (?:\.text-indigo-600|\[class\*="text-indigo-600"\])/);
+  assert.match(cssSrc, /html\[data-theme="neon"\] (?:\.bg-pink-200|\[class\*="bg-pink-200"\])/);
 
   const vecSrc = readSrc('src/components/tavern/TavernExtensionsVectorSection.tsx');
   assert.match(vecSrc, /disabled=\{vectorizing\}[\s\S]*?setVectorProgress\(null\)[\s\S]*?await refreshVectorStats\(\)/);
@@ -420,7 +420,8 @@ test('Wave 66 #12–#14 (P1): TTS skipSeq, Impersonate combinedImpPrefill, Costu
   const mediaSrc = readSrc('src/components/tavern/TavernExtensionsMediaSection.tsx');
   assert.match(mediaSrc, /if \(isMountedRef\.current\) flashNotice\('自定义 TTS 试听播放完成'\)/);
 
-  const auxSrc = readSrc('src/components/tavern/TavernChatAuxModals.tsx');
+  const auxSrc = readSrc('src/components/tavern/TavernChatAuxModals.tsx')
+    + '\n' + readSrc('src/components/tavern/TavernChatDiscoveryModals.tsx');
   assert.match(auxSrc, /useOverlayBack\(closeTransfer, open\)/);
   assert.match(auxSrc, /setEndFloor\(\(prev\) => Math\.max\(prev, nextStart\)\)/);
 

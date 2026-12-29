@@ -1,6 +1,7 @@
 import { parseCustomModelApiBaseUrl } from '../apiBaseUrl';
 import { normalizeInstructTemplate, type InstructTemplateId } from '../ai/instructTemplates';
 import { loadTavernJailbreakConfig, saveTavernJailbreakConfig } from './tavernJailbreak';
+import type { TavernReasoningPresetId } from './tavernReasoningTemplates';
 import type { TavernApiProtocol, TavernModelConfig, TavernReasoningEffort } from './tavernTypes';
 
 export const TAVERN_CONNECTION_PROFILES_KEY = 'ycy_tavern_connection_profiles_v1';
@@ -37,6 +38,8 @@ export interface TavernConnectionProfile {
   requestImageAspectRatio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
   enableLogprobs?: boolean;
   enableToolCalling?: boolean;
+  /** Wave 74: 持久化并恢复工具调用最大递归轮次（1..10） */
+  toolRecursionLimit?: number;
   excludeBodyParams?: string[];
   openRouterMiddleOut?: 'auto' | 'on' | 'off';
   openRouterProviders?: string[];
@@ -52,7 +55,7 @@ export interface TavernConnectionProfile {
   /** ST 1.19 `connection-manager`：切换方案时联动的正则预设 ID */
   boundRegexPresetId?: string;
   /** ST 1.19 `connection-manager`：切换方案时联动的思维链模板 ID */
-  boundReasoningTemplateId?: 'auto' | 'think_xml' | 'think_xml_compact' | 'thought_xml' | 'gemma4' | 'openai_harmony' | 'zh_bracket' | 'custom';
+  boundReasoningTemplateId?: TavernReasoningPresetId;
   /** ST 1.19 `connection-manager`：切换方案时联动的全局自定义停止词 */
   boundStoppingStrings?: string[];
   /** ST 1.19 `connection-manager`：切换方案时联动的开头引导（Start Reply With / userPromptBias） */
@@ -315,6 +318,9 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
       : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),
+    ...(Number.isFinite(Number(raw.toolRecursionLimit)) && Number(raw.toolRecursionLimit) >= 1
+      ? { toolRecursionLimit: Math.min(10, Math.max(1, Math.round(Number(raw.toolRecursionLimit)))) }
+      : {}),
     ...(excludeBodyParams && excludeBodyParams.length > 0 ? { excludeBodyParams } : {}),
     ...(openRouterMiddleOut ? { openRouterMiddleOut } : {}),
     ...(openRouterProviders && openRouterProviders.length > 0 ? { openRouterProviders } : {}),
@@ -352,8 +358,8 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
       ? { boundRegexPresetId: raw.boundRegexPresetId.trim().slice(0, 80) }
       : {}),
     ...(typeof raw.boundReasoningTemplateId === 'string'
-      && ['auto', 'think_xml', 'think_xml_compact', 'thought_xml', 'gemma4', 'openai_harmony', 'zh_bracket', 'custom'].includes(raw.boundReasoningTemplateId)
-      ? { boundReasoningTemplateId: raw.boundReasoningTemplateId as TavernConnectionProfile['boundReasoningTemplateId'] }
+      && ['auto', 'think_xml', 'think_xml_compact', 'thinking_xml', 'thought_xml', 'gemma4', 'openai_harmony', 'bracket_thought', 'thinking_process', 'zh_bracket', 'custom'].includes(raw.boundReasoningTemplateId)
+      ? { boundReasoningTemplateId: raw.boundReasoningTemplateId as TavernReasoningPresetId }
       : {}),
     ...(Array.isArray(raw.boundStoppingStrings)
       ? {
@@ -545,6 +551,7 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   requestImageAspectRatio: profile.requestImageAspectRatio,
   enableLogprobs: profile.enableLogprobs,
   enableToolCalling: profile.enableToolCalling,
+  toolRecursionLimit: profile.toolRecursionLimit,
   excludeBodyParams: profile.excludeBodyParams ? [...profile.excludeBodyParams] : undefined,
   openRouterMiddleOut: profile.openRouterMiddleOut,
   openRouterProviders: profile.openRouterProviders ? [...profile.openRouterProviders] : undefined,

@@ -201,7 +201,7 @@ export const fetchCharacterCardFromUrl = async (
     const res = await capacitorSafePublicHttpsGet({
       url: safeUrl.href,
       headers: {
-        Accept: 'image/png,application/json,application/zip,application/octet-stream,*/*;q=0.5',
+        Accept: 'image/png,image/webp,application/json,application/zip,application/octet-stream,*/*;q=0.5',
       },
       timeoutMs: CARD_URL_IMPORT_TIMEOUT_MS,
       maxBytes: MAX_CARD_URL_IMPORT_BYTES,

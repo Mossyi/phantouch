@@ -368,6 +368,9 @@ export const resolveCombinedWorldbookInjection = (
   automationIds: string[];
 } => {
   const fullMacroCtx: TavernMacroContext = { char: card.nickname || card.name, ...macroContext };
+  const definedScanOverrides = options?.scanData
+    ? Object.fromEntries(Object.entries(options.scanData).filter(([, v]) => v !== undefined)) as Partial<TavernWorldbookScanData>
+    : {};
   const effectiveScanData: TavernWorldbookScanData = {
     characterName: card.nickname || card.name,
     characterTags: [...new Set([...(card.tags || []), ...(card.tag || '').split('/').map((t) => t.trim())])].filter(Boolean),
@@ -378,7 +381,7 @@ export const resolveCombinedWorldbookInjection = (
     creatorNotes: card.creatorNotes,
     personaDescription: macroContext?.persona,
     personaName: macroContext?.user,
-    ...options?.scanData,
+    ...definedScanOverrides,
   };
   const buildSyntheticCardBook = (targetCard: TavernCharacterCard): TavernWorldbook | null => {
     const synced = Boolean(

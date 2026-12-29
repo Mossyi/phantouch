@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BookOpen, Code2, Download, Eye, Image as ImageIcon, Pencil, Plus, Save, Sparkles, Upload, Volume2, WandSparkles, X } from 'lucide-react';
-import { DelimitedListInput } from './DelimitedListInput';
 import type { TavernStore } from '../../core/tavern/tavernData';
 import type { TavernCharacterCard, TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import {

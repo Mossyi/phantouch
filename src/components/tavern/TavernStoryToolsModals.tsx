@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Download, Plus, RotateCcw, Sparkles, Trash2, Users, X } from 'lucide-react';
+import { Download, Sparkles, Trash2, X } from 'lucide-react';
 import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 import { immersiveBodyText } from '../../core/tavern/immersiveEnvelope';
 import { extractCleanStoryCopy, stripThinkingArtifacts } from '../../core/tavern/tavernTextSanitizer';

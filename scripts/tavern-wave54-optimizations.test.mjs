@@ -188,7 +188,8 @@ test('Wave 54 #8, #9 & #10: rAF streaming/thinking coalescing, macro gating with
 });
 
 test('Wave 54 #4 & #11: WorldbookRecommender allows __new__ & keeps checkboxes; MemoryModal unblock UI & rollback-safe clear; unified Persona Switcher & Back-stack', () => {
-  const auxSrc = readSrc('src/components/tavern/TavernChatAuxModals.tsx');
+  const auxSrc = readSrc('src/components/tavern/TavernChatAuxModals.tsx')
+    + '\n' + readSrc('src/components/tavern/TavernChatDiscoveryModals.tsx');
   assert.match(auxSrc, /targetBookId !== '__new__'/);
 
   const memSrc = readSrc('src/components/tavern/TavernMemoryModal.tsx');
@@ -214,7 +215,8 @@ test('Wave 54 #12, #14 & #15: SwipeGallery portal + confirms; DataMaid/DataBank/
   assert.match(swipeSrc, /确定清理 \$\{prunableCount\} 条未置顶/);
   assert.match(swipeSrc, /确定删除第 #\$\{item\.index \+ 1\} 条候选/);
 
-  const auxSrc = readSrc('src/components/tavern/TavernChatAuxModals.tsx');
+  const auxSrc = readSrc('src/components/tavern/TavernChatAuxModals.tsx')
+    + '\n' + readSrc('src/components/tavern/TavernChatDiscoveryModals.tsx');
   assert.match(auxSrc, /data-testid="data-maid-risky-badge"/);
   assert.match(auxSrc, /活跃会话\/重要数据/);
 

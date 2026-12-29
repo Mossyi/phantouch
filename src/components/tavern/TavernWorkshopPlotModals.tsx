@@ -1,8 +1,8 @@
 // Wave 65 (Split 20.2b): PlotOracle/ClueBoard/ArcBeats/Factions/InWorldMessages/ContractsLedger modals extracted from TavernWorkshopModals.tsx
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isNonComposingEnter } from '../../utils/ime';
-import { BarChart3, Check, Clock, Copy, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import { buildDirectorCueFromOracleEntry, ORACLE_GENRE_OPTIONS, ORACLE_ODDS_OPTIONS, rollFateOracle, rollSparkTwist, VERDICT_LABELS, type OracleGenreKey, type OracleHistoryEntry, type OracleOddsLevel, type TavernPlotOracleState } from '../../core/tavern/tavernPlotOracle';
 import { addClueBoardItem, CLUE_STATUS_META, updateClueStatus, type ClueStatus, type TavernClueBoardState } from '../../core/tavern/tavernClueBoard';
 import { advanceToNextArcBeat, applyArcTemplate, BUILT_IN_ARC_TEMPLATES, type TavernArcBeatsState } from '../../core/tavern/tavernArcBeats';

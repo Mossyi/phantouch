@@ -38,7 +38,7 @@ const TavernModelArenaModal = lazy(() =>
   import('./TavernModelArenaModal').then((m) => ({ default: m.TavernModelArenaModal })),
 );
 const TavernChatTransferModal = lazy(() =>
-  import('./TavernChatAuxModals').then((m) => ({ default: m.TavernChatTransferModal })),
+  import('./TavernChatDiscoveryModals').then((m) => ({ default: m.TavernChatTransferModal })),
 );
 const TavernV3AssetsModal = lazy(() =>
   import('./TavernV3AssetsModal').then((m) => ({ default: m.TavernV3AssetsModal })),
@@ -75,15 +75,15 @@ const TavernBatchFloorBar = lazy(() => import('./TavernBatchFloorBar'));
 const TavernTokenCounterModal = lazy(() => import('./TavernReferenceModals').then((m) => ({ default: m.TavernTokenCounterModal })));
 const TavernCardThemeModal = lazy(() => import('./TavernVisualToolsModals').then((m) => ({ default: m.TavernCardThemeModal })));
 const TavernImagineModal = lazy(() => import('./TavernVisualToolsModals').then((m) => ({ default: m.TavernImagineModal })));
-const TavernWallpaperModal = lazy(() => import('./TavernVisualToolsModals').then((m) => ({ default: m.TavernWallpaperModal })));
-const TavernObjectivesModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernObjectivesModal })));
-const TavernMemoryBookModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernMemoryBookModal })));
+const TavernWallpaperModal = lazy(() => import('./TavernWallpaperModal').then((m) => ({ default: m.TavernWallpaperModal })));
+const TavernObjectivesModal = lazy(() => import('./TavernChatDiscoveryModals').then((m) => ({ default: m.TavernObjectivesModal })));
+const TavernMemoryBookModal = lazy(() => import('./TavernChatDiscoveryModals').then((m) => ({ default: m.TavernMemoryBookModal })));
 const TavernQuickSamplerDrawer = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuickSamplerDrawer })));
-const TavernGlobalSearchModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGlobalSearchModal })));
+const TavernGlobalSearchModal = lazy(() => import('./TavernChatDiscoveryModals').then((m) => ({ default: m.TavernGlobalSearchModal })));
 const TavernSceneTrackerModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSceneTrackerModal })));
 const TavernTimelineModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTimelineModal })));
-const TavernWorldbookRecommenderModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernWorldbookRecommenderModal })));
-const TavernQuickPersonaModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernQuickPersonaModal })));
+const TavernWorldbookRecommenderModal = lazy(() => import('./TavernChatDiscoveryModals').then((m) => ({ default: m.TavernWorldbookRecommenderModal })));
+const TavernQuickPersonaModal = lazy(() => import('./TavernChatDiscoveryModals').then((m) => ({ default: m.TavernQuickPersonaModal })));
 const TavernSlopInspectorModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernSlopInspectorModal })));
 const TavernRewriteMessageModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernRewriteMessageModal })));
 const TavernNovelReaderModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernNovelReaderModal })));

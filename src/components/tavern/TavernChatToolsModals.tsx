@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -10,7 +10,6 @@ import {
   History,
   LayoutGrid,
   MessageSquarePlus,
-  Plus,
   RotateCcw,
   Sparkles,
   Star,
@@ -1032,7 +1031,7 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
               step={0.05}
               value={draft.temperature}
               onChange={(e) => {
-                const next = { ...draft, temperature: Number(e.target.value) };
+                const next: TavernGenerationConfig = { ...draft, presetId: 'custom', temperature: Number(e.target.value) };
                 setDraft(next);
                 onSaveGeneration(next);
               }}
@@ -1052,12 +1051,85 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
               step={0.02}
               value={draft.topP}
               onChange={(e) => {
-                const next = { ...draft, topP: Number(e.target.value) };
+                const next: TavernGenerationConfig = { ...draft, presetId: 'custom', topP: Number(e.target.value) };
                 setDraft(next);
                 onSaveGeneration(next);
               }}
               className="w-full"
             />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
+                <span>频率惩罚</span>
+                <span className="font-mono text-pink-600">{(draft.frequencyPenalty ?? 0).toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={-2}
+                max={2}
+                step={0.05}
+                value={draft.frequencyPenalty ?? 0}
+                onChange={(e) => {
+                  const next: TavernGenerationConfig = { ...draft, presetId: 'custom', frequencyPenalty: Number(e.target.value) };
+                  setDraft(next);
+                  onSaveGeneration(next);
+                }}
+                className="w-full"
+              />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
+                <span>存在惩罚</span>
+                <span className="font-mono text-pink-600">{(draft.presencePenalty ?? 0).toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={-2}
+                max={2}
+                step={0.05}
+                value={draft.presencePenalty ?? 0}
+                onChange={(e) => {
+                  const next: TavernGenerationConfig = { ...draft, presetId: 'custom', presencePenalty: Number(e.target.value) };
+                  setDraft(next);
+                  onSaveGeneration(next);
+                }}
+                className="w-full"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <span className="block text-[10.5px] font-bold text-slate-700">篇幅目标（回复节奏）</span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {([
+                { id: 'off', label: '默认' },
+                { id: 'short', label: '短句' },
+                { id: 'medium', label: '中篇' },
+                { id: 'long', label: '长文' },
+              ] as const).map((opt) => {
+                const active = (draft.replyLengthTarget || 'off') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      const next: TavernGenerationConfig = { ...draft, presetId: 'custom', replyLengthTarget: opt.id };
+                      setDraft(next);
+                      onSaveGeneration(next);
+                    }}
+                    className={`rounded-xl border px-2 py-1 text-[10px] font-bold transition ${
+                      active
+                        ? 'border-pink-400 bg-pink-500 text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-pink-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
@@ -1072,16 +1144,16 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
                 onChange={(e) => {
                   const raw = e.target.value;
                   const parsed = Number(raw);
-                  setDraft((prev) => ({ ...prev, maxTokens: raw === '' ? 0 : (Number.isFinite(parsed) ? parsed : prev.maxTokens) }));
+                  setDraft((prev) => ({ ...prev, presetId: 'custom', maxTokens: raw === '' ? 0 : (Number.isFinite(parsed) ? parsed : prev.maxTokens) }));
                   if (Number.isFinite(parsed) && parsed >= 128 && parsed <= 65536) {
-                    onSaveGeneration({ ...draft, maxTokens: Math.round(parsed) });
+                    onSaveGeneration({ ...draft, presetId: 'custom', maxTokens: Math.round(parsed) });
                   }
                 }}
                 onBlur={() => {
                   const val = Math.min(65536, Math.max(128, Math.round(Number(draft.maxTokens) || generationConfig.maxTokens || 2048)));
-                  const next = { ...draft, maxTokens: val };
+                  const next: TavernGenerationConfig = { ...draft, presetId: 'custom', maxTokens: val };
                   setDraft(next);
-                  if (val !== generationConfig.maxTokens) {
+                  if (val !== generationConfig.maxTokens || generationConfig.presetId !== 'custom') {
                     onSaveGeneration(next);
                   }
                 }}
@@ -1099,16 +1171,16 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
                 onChange={(e) => {
                   const raw = e.target.value;
                   const parsed = Number(raw);
-                  setDraft((prev) => ({ ...prev, historyMessages: raw === '' ? 0 : (Number.isFinite(parsed) ? parsed : prev.historyMessages) }));
+                  setDraft((prev) => ({ ...prev, presetId: 'custom', historyMessages: raw === '' ? 0 : (Number.isFinite(parsed) ? parsed : prev.historyMessages) }));
                   if (Number.isFinite(parsed) && parsed >= 20 && parsed <= 2000) {
-                    onSaveGeneration({ ...draft, historyMessages: Math.round(parsed) });
+                    onSaveGeneration({ ...draft, presetId: 'custom', historyMessages: Math.round(parsed) });
                   }
                 }}
                 onBlur={() => {
                   const val = Math.min(2000, Math.max(20, Math.round(Number(draft.historyMessages) || generationConfig.historyMessages || 300)));
-                  const next = { ...draft, historyMessages: val };
+                  const next: TavernGenerationConfig = { ...draft, presetId: 'custom', historyMessages: val };
                   setDraft(next);
-                  if (val !== generationConfig.historyMessages) {
+                  if (val !== generationConfig.historyMessages || generationConfig.presetId !== 'custom') {
                     onSaveGeneration(next);
                   }
                 }}

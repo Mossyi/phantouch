@@ -209,6 +209,7 @@ test('Wave 30 UI & Safety contracts across App, TavernView, CardsTab, DiagCard, 
 
   const modalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8')
     + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernVisualToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernWallpaperModal.tsx'), 'utf8')
     + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernReferenceModals.tsx'), 'utf8');
   assert.ok(modalsSrc.includes('export const TavernMacroBrowserModal'), 'TavernChatToolsModals must export TavernMacroBrowserModal');
   assert.ok(modalsSrc.includes('export const TavernRecentChatsModal'), 'TavernChatToolsModals must export TavernRecentChatsModal');

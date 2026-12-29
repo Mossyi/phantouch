@@ -19,7 +19,7 @@ export function MessageFinderPanel({
   onReplaceAll,
   onExportBookmarks,
 }: {
-  messages: Array<{ id: string; content: string }>;
+  messages: Array<{ id: string; content: string; role?: string }>;
   query: string;
   onQuery: (query: string) => void;
   onLocate: (id: string) => void;
@@ -35,6 +35,7 @@ export function MessageFinderPanel({
   ) => Promise<{ matchedMessages: number; totalReplacements: number; error?: string }>;
 }) {
   const [tab, setTab] = useState<'search' | 'bookmarks'>('search'), [cursor, setCursor] = useState(0);
+  const [roleFilter, setRoleFilter] = useState<'all' | 'assistant' | 'user'>('all');
   const [localInput, setLocalInput] = useState(query);
   const [showReplace, setShowReplace] = useState(false);
   const [replaceInput, setReplaceInput] = useState('');
@@ -62,8 +63,28 @@ export function MessageFinderPanel({
     }, 180);
   };
 
-  const matches = findMessageIds(messages, query), index = Math.min(cursor, Math.max(0, matches.length - 1));
+  const filteredMessages = React.useMemo(() => (
+    roleFilter === 'all'
+      ? messages
+      : messages.filter((m) => (roleFilter === 'user' ? m.role === 'user' : m.role !== 'user'))
+  ), [messages, roleFilter]);
+  const messageIndexById = React.useMemo(() => {
+    const map = new Map<string, { floor: number; msg: { id: string; content: string; role?: string } }>();
+    messages.forEach((m, idx) => map.set(m.id, { floor: idx + 1, msg: m }));
+    return map;
+  }, [messages]);
+  const matches = findMessageIds(filteredMessages, query), index = Math.min(cursor, Math.max(0, matches.length - 1));
   const jump = (next: number) => { if (!matches.length) return; const position = (next + matches.length) % matches.length; setCursor(position); onLocate(matches[position]); };
+  const buildMatchSnippet = (content: string, q: string): string => {
+    const plain = immersiveBodyText(content).replace(/\s+/g, ' ').trim();
+    const needle = q.trim().toLowerCase();
+    if (!needle) return plain.slice(0, 96);
+    const pos = plain.toLowerCase().indexOf(needle);
+    if (pos < 0) return plain.slice(0, 96);
+    const start = Math.max(0, pos - 24);
+    const end = Math.min(plain.length, pos + needle.length + 48);
+    return `${start > 0 ? '…' : ''}${plain.slice(start, end)}${end < plain.length ? '…' : ''}`;
+  };
   return (
     <section role="dialog" aria-modal="true" aria-label="搜索和收藏" className="flex max-h-full w-full max-w-md flex-col gap-2.5 overflow-hidden rounded-3xl border border-pink-300 bg-white p-3 text-xs shadow-[0_16px_36px_rgba(15,23,42,0.22)] text-slate-800">
       <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-100 pb-2">
@@ -91,29 +112,54 @@ export function MessageFinderPanel({
       </div>
 
       {tab === 'search' && (
-          <input
-            autoFocus={!previewMessage}
-            aria-label="搜索当前对话"
-            className="w-full shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white transition-all"
-            maxLength={100}
-            placeholder="搜索当前对话，回车定位；存档请在存档库搜索"
-            value={localInput}
-            onChange={(e) => handleInputChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Enter') {
-                if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-                onQuery(localInput);
-                const freshMatches = findMessageIds(messages, localInput);
-                if (freshMatches.length > 0) {
-                  const nextPos = localInput === query ? index : 0;
-                  const clamped = Math.min(nextPos, freshMatches.length - 1);
-                  setCursor(clamped);
-                  onLocate(freshMatches[clamped]);
+          <div className="shrink-0 space-y-1.5">
+            <input
+              autoFocus={!previewMessage}
+              aria-label="搜索当前对话"
+              className="w-full shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white transition-all"
+              maxLength={100}
+              placeholder="搜索当前对话，回车定位；存档请在存档库搜索"
+              value={localInput}
+              onChange={(e) => handleInputChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter') {
+                  if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+                  onQuery(localInput);
+                  const freshMatches = findMessageIds(filteredMessages, localInput);
+                  if (freshMatches.length > 0) {
+                    const nextPos = localInput === query ? index : 0;
+                    const clamped = Math.min(nextPos, freshMatches.length - 1);
+                    setCursor(clamped);
+                    onLocate(freshMatches[clamped]);
+                  }
                 }
-              }
-            }}
-          />
+              }}
+            />
+            <div className="flex items-center gap-1" role="group" aria-label="按发言角色筛选">
+              {([
+                { id: 'all', label: '全部' },
+                { id: 'assistant', label: '角色' },
+                { id: 'user', label: '我' },
+              ] as const).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => {
+                    setRoleFilter(pill.id);
+                    setCursor(0);
+                  }}
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+                    roleFilter === pill.id
+                      ? 'bg-pink-500 text-white shadow-xs'
+                      : 'border border-slate-200 bg-slate-50 text-slate-600 hover:border-pink-200 hover:text-pink-600'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+          </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {previewMessage && (
@@ -242,6 +288,48 @@ export function MessageFinderPanel({
               </div>
               {replaceResult && (
                 <p className="text-[10px] font-bold text-amber-800">{replaceResult}</p>
+              )}
+            </div>
+          )}
+          {query.trim() && matches.length > 0 && (
+            <div className="mt-2 space-y-1 pr-0.5" role="list" aria-label="命中消息片段清单">
+              {matches.slice(0, 60).map((matchId, matchIdx) => {
+                const entry = messageIndexById.get(matchId);
+                if (!entry) return null;
+                const isSelected = matchIdx === index;
+                const snippet = buildMatchSnippet(entry.msg.content, query);
+                return (
+                  <button
+                    key={matchId}
+                    type="button"
+                    role="listitem"
+                    onClick={() => {
+                      setCursor(matchIdx);
+                      onLocate(matchId);
+                    }}
+                    className={`w-full rounded-xl border px-2.5 py-1.5 text-left transition ${
+                      isSelected
+                        ? 'border-pink-300 bg-pink-50/80 shadow-xs'
+                        : 'border-slate-100 bg-slate-50/70 hover:border-pink-200 hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold">
+                      <span className="font-mono text-pink-600">#{entry.floor}</span>
+                      <span className="text-slate-400">
+                        {entry.msg.role === 'user' ? '我' : '角色'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 break-words text-[10.5px] leading-relaxed text-slate-700">
+                      {highlightMessage(snippet, query).map((part, i) =>
+                        part.hit ? <mark key={i} className="rounded bg-amber-200 px-0.5 text-slate-950">{part.text}</mark> : part.text)}
+                    </p>
+                  </button>
+                );
+              })}
+              {matches.length > 60 && (
+                <p className="py-1 text-center text-[10px] text-slate-400">
+                  已显示前 60 条命中，可使用上一条/下一条遍历全部 {matches.length} 条
+                </p>
               )}
             </div>
           )}

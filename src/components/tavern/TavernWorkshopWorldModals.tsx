@@ -1,8 +1,8 @@
 // Wave 65 (Split 20.2a): World/Inventory/Map/Wardrobe/StatusEffects modals extracted from TavernWorkshopModals.tsx
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isNonComposingEnter } from '../../utils/ime';
-import { BarChart3, Check, Clock, Copy, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
+import { Clock, Trash2, X } from 'lucide-react';
 import { addWorldClockScheduledEvent, advanceWorldClock, computeWorldClockSnapshot, jumpWorldClockToNextMorning, type TavernWorldClockState, type WorldClockCalendarMode } from '../../core/tavern/tavernWorldClock';
 import { adjustInventoryCurrency, applyInventoryStarterKit, INVENTORY_CATEGORY_LABELS, INVENTORY_STARTER_KITS, toggleInventoryEquipped, upsertInventoryItem, type InventoryCategory, type TavernInventoryState } from '../../core/tavern/tavernInventory';
 import { addMapLocationNode, applyLocationMapPreset, BUILT_IN_LOCATION_MAPS, travelToLocationById, type TavernLocationMapState } from '../../core/tavern/tavernLocationMap';

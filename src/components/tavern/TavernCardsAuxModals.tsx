@@ -18,7 +18,7 @@ const TavernCreatorNotesModal = lazy(() =>
   import('./TavernChatAuxModals').then((m) => ({ default: m.TavernCreatorNotesModal })),
 );
 const TavernGlobalSearchModal = lazy(() =>
-  import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGlobalSearchModal })),
+  import('./TavernChatDiscoveryModals').then((m) => ({ default: m.TavernGlobalSearchModal })),
 );
 const TavernLifetimeStatsModal = lazy(() =>
   import('./TavernLifetimeStatsModal').then((m) => ({ default: m.TavernLifetimeStatsModal })),

@@ -117,8 +117,8 @@ async function transferFixture(mode){
  };
 }
 function modalRange(){
- const source=fs.readFileSync('src/components/tavern/TavernChatAuxModals.tsx','utf8');
- const ast=ts.createSourceFile('TavernChatAuxModals.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const source=fs.readFileSync('src/components/tavern/TavernChatDiscoveryModals.tsx','utf8');
+ const ast=ts.createSourceFile('TavernChatDiscoveryModals.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const decl=ast.statements.flatMap(s=>s.declarationList?.declarations??[]).find(d=>d.name.getText(ast)==='TavernChatTransferModal');
  assert(decl);
  const effects=[];

@@ -1628,6 +1628,22 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                             仅:{entry.triggers.map((t) => TAVERN_JAILBREAK_TRIGGER_LABELS[t]).join('/')}
                           </span>
                         )}
+                        {entry.cacheBreakpoint === true && (
+                          <span
+                            title="已启用 Prompt 缓存断点 (cache_control)"
+                            className="shrink-0 rounded bg-sky-50 px-1 py-0.2 text-[8.5px] font-semibold text-sky-700"
+                          >
+                            📌缓存
+                          </span>
+                        )}
+                        {entry.forbidOverrides === true && (
+                          <span
+                            title="禁止角色卡 system_prompt / post_history 覆写本条目"
+                            className="shrink-0 rounded bg-rose-50 px-1 py-0.2 text-[8.5px] font-semibold text-rose-700"
+                          >
+                            🔒禁覆写
+                          </span>
+                        )}
                         <span className={`shrink-0 font-mono text-[9px] ${charLen > 0 ? 'font-semibold text-emerald-600' : 'text-slate-400'}`}>
                           {charLen > 0 ? `${charLen}字 · ~${estTok}tok` : '空'}
                         </span>

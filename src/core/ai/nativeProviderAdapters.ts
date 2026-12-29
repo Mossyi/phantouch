@@ -152,6 +152,14 @@ export type AnthropicRawThinkingBlock =
   | { type: 'thinking'; thinking: string; signature?: string }
   | { type: 'redacted_thinking'; data: string };
 
+/** Wave 74 (ST 1.20.2): 跨协议结构化输出 JSON Schema 配置 */
+export interface LlmJsonSchemaConfig {
+  name?: string;
+  description?: string;
+  schema: Record<string, unknown>;
+  strict?: boolean;
+}
+
 export interface NativeAdapterCallParams {
   baseUrl: string;
   apiKey: string;
@@ -182,6 +190,8 @@ export interface NativeAdapterCallParams {
   requestInlineImages?: boolean;
   /** Wave 70 (ST openai.js): Gemini 原生内联生图画幅比（imageConfig.aspectRatio） */
   requestImageAspectRatio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
+  /** Wave 74 (ST 1.20.2): 结构化输出 JSON Schema 约束 */
+  jsonSchema?: LlmJsonSchemaConfig;
   /** ST 1.19 请求体参数排除黑名单（如对 o1/o3 或中转剔除 temperature / top_p / frequency_penalty） */
   excludeBodyParams?: string[];
   customHeaders?: Record<string, string>;
@@ -963,6 +973,14 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
       ? (isOpus47 ? 'xhigh' : 'max')
       : (params.reasoningEffort || (isOpus47 && rawThinkingBudget > 0 ? 'high' : undefined));
   const includeEffortOutputConfig = isEffortSupportedClaude && Boolean(adaptiveEffort && adaptiveEffort !== 'none');
+  const anthropicOutputConfig: Record<string, unknown> = {
+    ...(useAdaptiveThinking || includeEffortOutputConfig
+      ? { effort: adaptiveEffort }
+      : {}),
+    ...(params.jsonSchema?.schema && typeof params.jsonSchema.schema === 'object'
+      ? { format: { type: 'json_schema', schema: params.jsonSchema.schema } }
+      : {}),
+  };
   const safeAnthropicCustomBody = params.customBody && typeof params.customBody === 'object' && !Array.isArray(params.customBody)
     ? Object.fromEntries(
         Object.entries(params.customBody).filter(([k]) => !['model', 'messages', 'stream', 'tools'].includes(k)),
@@ -981,22 +999,18 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
             : systemJoined,
         }
       : {}),
+    ...(Object.keys(anthropicOutputConfig).length > 0 ? { output_config: anthropicOutputConfig } : {}),
     ...(thinkingBudget > 0
       ? {
           thinking: { type: 'enabled', budget_tokens: thinkingBudget },
-          ...(includeEffortOutputConfig ? { output_config: { effort: adaptiveEffort } } : {}),
         }
       : useAdaptiveThinking
         ? {
             thinking: isOpus47 ? { type: 'adaptive', display: 'summarized' } : { type: 'adaptive' },
-            output_config: { effort: adaptiveEffort },
           }
         : isSamplingLockedClaude5
-          ? {
-              ...(includeEffortOutputConfig ? { output_config: { effort: adaptiveEffort } } : {}),
-            }
+          ? {}
           : {
-              ...(includeEffortOutputConfig ? { output_config: { effort: adaptiveEffort } } : {}),
               ...(!(params.excludeBodyParams || []).includes('temperature')
                 ? { temperature: Math.min(1, Math.max(0, params.temperature)) }
                 : {}),
@@ -1284,6 +1298,12 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
         : params.geminiMediaResolution === 'high'
           ? { mediaResolution: 'MEDIA_RESOLUTION_HIGH' }
           : {}),
+    ...(params.jsonSchema?.schema && typeof params.jsonSchema.schema === 'object'
+      ? {
+          responseMimeType: 'application/json',
+          responseSchema: sanitizeGeminiToolSchema(params.jsonSchema.schema),
+        }
+      : {}),
   };
 
   if (isGemini3 && params.reasoningEffort) {
@@ -1405,7 +1425,8 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (/claude-(?:opus-4-[567]|sonnet-4-6|opus-5|sonnet-5|haiku-5|fable)/i.test(params.model || '') && (params.reasoningEffort && params.reasoningEffort !== 'none' || (/claude-opus-4-7/i.test(params.model || '') && typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 1024))) {
     betaFlags.push('effort-2025-11-24');
   }
-  if (Number(body.max_tokens) > 8_192) {
+  // Wave 74: output-128k-2025-02-19 仅限 Claude 3.7 Sonnet，避免对 Claude 4.x/5.x 代理触发 beta 400
+  if (Number(body.max_tokens) > 8_192 && /claude-3-7/i.test(params.model || '')) {
     betaFlags.push('output-128k-2025-02-19');
   }
   if (shouldEnableAnthropic1mContextBeta(params.model, params.messages)) {
@@ -1427,6 +1448,46 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     ...safeCustomHeaders,
     ...(cleanApiKey ? { 'x-api-key': cleanApiKey } : {}),
     ...(mergedBeta ? { 'anthropic-beta': mergedBeta } : {}),
+  };
+  const buildAnthropicFallbackAttempt = (
+    status: number,
+    errText: string,
+    currentHeaders: Record<string, string>,
+    currentBody: Record<string, unknown>,
+  ): { nextHeaders: Record<string, string>; nextBody: Record<string, unknown> } | null => {
+    if (status !== 400 && status !== 422) return null;
+    const text = String(errText || '');
+    if (
+      currentBody.output_config
+      && /output_config|\beffort\b|json_schema|format|extra_forbidden|unrecognized|unknown|unsupported|not permitted|invalid/i.test(text)
+    ) {
+      const nextBody = { ...currentBody };
+      delete nextBody.output_config;
+      const nextHeaders = { ...currentHeaders };
+      if (nextHeaders['anthropic-beta']) {
+        const remainingBeta = nextHeaders['anthropic-beta']
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s && s !== 'effort-2025-11-24')
+          .join(',');
+        if (remainingBeta) nextHeaders['anthropic-beta'] = remainingBeta;
+        else delete nextHeaders['anthropic-beta'];
+      }
+      return { nextHeaders, nextBody };
+    }
+    if (
+      betaFlags.length > 0
+      && currentHeaders['anthropic-beta']
+      && currentHeaders['anthropic-beta'] !== String(existingBeta).trim()
+      && /anthropic-beta|\bbeta\b|unexpected value|invalid header|not supported|unsupported|unknown/i.test(text)
+    ) {
+      const nextHeaders = { ...currentHeaders };
+      const trimmedExisting = String(existingBeta).trim();
+      if (trimmedExisting) nextHeaders['anthropic-beta'] = trimmedExisting;
+      else delete nextHeaders['anthropic-beta'];
+      return { nextHeaders, nextBody: currentBody };
+    }
+    return null;
   };
   const parseOptNum = (v: unknown): number => (v === null || v === undefined || v === '' ? NaN : Number(v));
   const collectAnthropicCitations = (rawList: unknown, target: LlmWebCitation[], seen: Set<string>) => {
@@ -1504,11 +1565,24 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   };
 
   if (!stream) {
-    const { response, text } = await fetchTextWithTimeout(
+    let activeHeaders = headers;
+    let activeBody = body;
+    let { response, text } = await fetchTextWithTimeout(
       url,
-      { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+      { method: 'POST', headers: activeHeaders, body: JSON.stringify(activeBody), signal: params.signal },
       { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生请求超过 60 秒' },
     );
+    for (let retry = 0; retry < 2 && !response.ok; retry += 1) {
+      const fallback = buildAnthropicFallbackAttempt(response.status, text, activeHeaders, activeBody);
+      if (!fallback) break;
+      activeHeaders = fallback.nextHeaders;
+      activeBody = fallback.nextBody;
+      ({ response, text } = await fetchTextWithTimeout(
+        url,
+        { method: 'POST', headers: activeHeaders, body: JSON.stringify(activeBody), signal: params.signal },
+        { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生请求超过 60 秒' },
+      ));
+    }
     if (!response.ok) {
       let detail = text.slice(0, 1000);
       try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
@@ -1611,17 +1685,34 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     } catch { /* Ignore non-JSON SSE keepalive */ }
   };
 
-  const sse = createSseParser(consumeEvent);
+  let sse = createSseParser(consumeEvent);
 
   const consumeChunk = (chunk: string) => sse.push(chunk);
 
-  const { response, text: responseText } = await fetchTextStreamWithTimeout(
+  let activeStreamHeaders = headers;
+  let activeStreamBody = body;
+  let { response, text: responseText } = await fetchTextStreamWithTimeout(
     url,
-    { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+    { method: 'POST', headers: activeStreamHeaders, body: JSON.stringify(activeStreamBody), signal: params.signal },
     consumeChunk,
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生流式请求超过 90 秒' },
   );
   sse.flush();
+  for (let retry = 0; retry < 2 && !response.ok && !reply && streamToolBlocks.size === 0; retry += 1) {
+    const fallback = buildAnthropicFallbackAttempt(response.status, responseText, activeStreamHeaders, activeStreamBody);
+    if (!fallback) break;
+    activeStreamHeaders = fallback.nextHeaders;
+    activeStreamBody = fallback.nextBody;
+    sse = createSseParser(consumeEvent);
+    streamError = '';
+    ({ response, text: responseText } = await fetchTextStreamWithTimeout(
+      url,
+      { method: 'POST', headers: activeStreamHeaders, body: JSON.stringify(activeStreamBody), signal: params.signal },
+      consumeChunk,
+      { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生流式请求超过 90 秒' },
+    ));
+    sse.flush();
+  }
   const streamToolCalls: NativeToolCall[] = [...streamToolBlocks.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([, block]) => block)
@@ -1791,6 +1882,11 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     && (status === 400 || status === 422)
     && /responseModalit|modalit|IMAGE|multi-?modal/i.test(errText)
   );
+  const shouldRetryGeminiWithoutJsonSchema = (status: number, errText: string): boolean => (
+    Boolean(params.jsonSchema?.schema)
+    && (status === 400 || status === 422)
+    && /responseSchema|response_schema|responseMimeType|schema|structured/i.test(errText)
+  );
 
   if (!stream) {
     let activeBody = body;
@@ -1801,6 +1897,14 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     );
     if (!response.ok && shouldRetryGeminiWithoutInlineImages(response.status, text)) {
       activeBody = buildGeminiGeneratePayload({ ...params, requestInlineImages: false });
+      ({ response, text } = await fetchTextWithTimeout(
+        url,
+        { method: 'POST', headers, body: JSON.stringify(activeBody), signal: params.signal },
+        { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生请求超过 60 秒' },
+      ));
+    }
+    if (!response.ok && shouldRetryGeminiWithoutJsonSchema(response.status, text)) {
+      activeBody = buildGeminiGeneratePayload({ ...params, jsonSchema: undefined });
       ({ response, text } = await fetchTextWithTimeout(
         url,
         { method: 'POST', headers, body: JSON.stringify(activeBody), signal: params.signal },
@@ -1898,6 +2002,18 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     sse = createSseParser(consumeEvent);
     streamError = '';
     activeStreamBody = buildGeminiGeneratePayload({ ...params, requestInlineImages: false });
+    ({ response, text: responseText } = await fetchTextStreamWithTimeout(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(activeStreamBody), signal: params.signal },
+      consumeChunk,
+      { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
+    ));
+    sse.flush();
+  }
+  if (!response.ok && !reply && collectedImages.length === 0 && collectedToolCalls.length === 0 && shouldRetryGeminiWithoutJsonSchema(response.status, responseText)) {
+    sse = createSseParser(consumeEvent);
+    streamError = '';
+    activeStreamBody = buildGeminiGeneratePayload({ ...params, jsonSchema: undefined });
     ({ response, text: responseText } = await fetchTextStreamWithTimeout(
       url,
       { method: 'POST', headers, body: JSON.stringify(activeStreamBody), signal: params.signal },
@@ -2025,6 +2141,7 @@ export const buildKoboldTextCompletionPayload = (
       ...(typeof params.mirostatEta === 'number' ? { mirostat_eta: params.mirostatEta } : {}),
     } : {}),
     ...(params.banEosToken === true ? { ban_eos_token: true } : {}),
+    ...(params.jsonSchema?.schema && typeof params.jsonSchema.schema === 'object' ? { json_schema: params.jsonSchema.schema } : {}),
     ...(stopSequence.length > 0 ? { stop_sequence: stopSequence } : {}),
   };
   return applyExcludeBodyParams(
@@ -2051,11 +2168,19 @@ export const callOrStreamKoboldAPI = async (
   };
 
   if (!stream) {
-    const { response, text } = await fetchTextWithTimeout(
+    let { response, text } = await fetchTextWithTimeout(
       url,
       { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
       { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'KoboldCPP 文本补全请求超时' },
     );
+    if (!response.ok && params.jsonSchema?.schema && (response.status === 400 || response.status === 422) && /json_schema|schema|grammar/i.test(text)) {
+      const retryBody = buildKoboldTextCompletionPayload({ ...params, jsonSchema: undefined });
+      ({ response, text } = await fetchTextWithTimeout(
+        url,
+        { method: 'POST', headers, body: JSON.stringify(retryBody), signal: params.signal },
+        { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'KoboldCPP 文本补全请求超时' },
+      ));
+    }
     if (!response.ok) {
       throw new Error(`KoboldCPP 请求失败 (${response.status}): ${text.slice(0, 600)}`);
     }
@@ -2083,15 +2208,26 @@ export const callOrStreamKoboldAPI = async (
       }
     } catch {}
   };
-  const sse = createSseParser(consumeEvent);
+  let sse = createSseParser(consumeEvent);
   const consumeChunk = (chunk: string) => sse.push(chunk);
-  const { response, text: responseText } = await fetchTextStreamWithTimeout(
+  let { response, text: responseText } = await fetchTextStreamWithTimeout(
     url,
     { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
     consumeChunk,
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'KoboldCPP 流式请求超时' },
   );
   sse.flush();
+  if (!response.ok && !reply && params.jsonSchema?.schema && (response.status === 400 || response.status === 422) && /json_schema|schema|grammar/i.test(responseText)) {
+    sse = createSseParser(consumeEvent);
+    const retryBody = buildKoboldTextCompletionPayload({ ...params, jsonSchema: undefined });
+    ({ response, text: responseText } = await fetchTextStreamWithTimeout(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(retryBody), signal: params.signal },
+      consumeChunk,
+      { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'KoboldCPP 流式请求超时' },
+    ));
+    sse.flush();
+  }
   if (!response.ok && !reply) {
     throw new Error(`KoboldCPP 流式请求失败 (${response.status}): ${responseText.slice(0, 600)}`);
   }

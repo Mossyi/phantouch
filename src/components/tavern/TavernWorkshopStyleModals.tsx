@@ -1,8 +1,8 @@
 // Wave 65 (Split 20.2c): WordBan/NarrativeStyle/SpeechStyle/PsychProfile/Milestones/OutputBlueprint modals extracted from TavernWorkshopModals.tsx
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isNonComposingEnter } from '../../utils/ime';
-import { BarChart3, Check, Clock, Copy, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import { addCustomWordBan, auditTextAgainstWordBan, BUILT_IN_WORD_BAN_PACKS, collectActiveBannedPhrases, removeCustomWordBan, type TavernWordBanState } from '../../core/tavern/tavernWordBan';
 import { NARRATIVE_LENGTH_OPTIONS, NARRATIVE_POV_OPTIONS, NARRATIVE_TONE_OPTIONS, type TavernNarrativeStyleState } from '../../core/tavern/tavernNarrativeStyle';
 import { applySpeechStyleStarter, SPEECH_STYLE_STARTERS, type TavernSpeechStyleState } from '../../core/tavern/tavernSpeechStyle';

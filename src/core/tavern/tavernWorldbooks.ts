@@ -2091,8 +2091,18 @@ export const buildTavernWorldbookInjection = (
   const acceptedMatches: TavernWorldbookMatch[] = [];
   const droppedMatches: TavernWorldbookDroppedMatch[] = [];
   const automationIdSet = new Set<string>();
-  const globalTokenCap = typeof options.globalTokenCap === 'number' && Number.isFinite(options.globalTokenCap) && options.globalTokenCap > 0
+  const explicitGlobalTokenCap = typeof options.globalTokenCap === 'number' && Number.isFinite(options.globalTokenCap) && options.globalTokenCap > 0
     ? Math.round(options.globalTokenCap) : Infinity;
+  // Wave 74 (ST 1.20.2 对齐): contextPercent (budget_percent) 作为全部激活世界书共享的全局预算上限，避免 3 本书 × 25% 叠加成 75%
+  const percentGlobalTokenCap = (
+    typeof options.contextPercent === 'number'
+    && options.contextPercent > 0
+    && typeof options.contextWindowTokens === 'number'
+    && options.contextWindowTokens >= 512
+  )
+    ? Math.max(128, Math.floor((options.contextWindowTokens * Math.min(100, options.contextPercent)) / 100))
+    : Infinity;
+  const globalTokenCap = Math.min(explicitGlobalTokenCap, percentGlobalTokenCap);
   let totalChars = 0;
   let budgetedTokens = 0;
   let sectionSeq = 0;
@@ -2106,14 +2116,6 @@ export const buildTavernWorldbookInjection = (
   for (const match of matches) {
     const book = bookById.get(match.bookId);
     if (!book) continue;
-    const dynamicTokenBudget = (
-      typeof options.contextPercent === 'number'
-      && options.contextPercent > 0
-      && typeof options.contextWindowTokens === 'number'
-      && options.contextWindowTokens >= 512
-    )
-      ? Math.max(128, Math.min(book.tokenBudget, Math.floor((options.contextWindowTokens * Math.min(100, options.contextPercent)) / 100)))
-      : book.tokenBudget;
     const used = usedByBook.get(book.id) || 0;
     const entryTitle = match.entry.name || match.entry.keywords[0] || '常驻设定';
     const isOutlet = match.entry.position === 'outlet' && Boolean(match.entry.outletName);
@@ -2124,7 +2126,7 @@ export const buildTavernWorldbookInjection = (
     // An explicit global cap and the final full-context gate still count it.
     const embeddedCore = match.entry.constant && book.id.startsWith('cardbook_')
       && book.tokenBudget === DEFAULT_TAVERN_WORLDBOOK_TOKEN_BUDGET && !options.contextPercent;
-    const bookRemaining = (ignoreBookBudget || embeddedCore) ? Infinity : dynamicTokenBudget - used;
+    const bookRemaining = (ignoreBookBudget || embeddedCore) ? Infinity : book.tokenBudget - used;
     const totalRemaining = ignoreBookBudget ? Infinity : globalTokenCap - budgetedTokens;
     const remaining = Math.min(bookRemaining, totalRemaining);
     const noteDrop = () => droppedMatches.push({

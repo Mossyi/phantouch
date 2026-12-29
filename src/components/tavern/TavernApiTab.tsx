@@ -94,6 +94,7 @@ import {
   PlugZap,
   Plus,
   RefreshCw,
+  Save,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -517,6 +518,71 @@ export const TavernApiTab: React.FC = () => {
       scheduleToastReset(() => setSavedToast(false));
     } catch (error) {
       setModelMessage(error instanceof Error ? `方案已保存，但尚未激活：${error.message}` : '方案已保存，请补全凭证后点击保存激活');
+    }
+  };
+
+  const handleUpdateActiveProfile = () => {
+    if (config.provider === 'system' || !config.activeProfileId) return;
+    const existing = profiles.find((p) => p.id === config.activeProfileId);
+    if (!existing) return;
+    const parsed = parseAdvancedJsonFields();
+    if (!parsed.ok) return;
+    const effectiveConfig: TavernModelConfig = {
+      ...config,
+      customHeaders: parsed.customHeaders,
+      customBody: parsed.customBody,
+      logitBias: parsed.logitBias,
+    };
+    const nextLabel = profileNameInput.trim() || existing.name;
+    const nextBoundPresetId = profileBoundPresetId || existing.boundPresetId;
+    const baseProfile = createConnectionProfileFromConfig(
+      effectiveConfig,
+      nextLabel,
+      existing.id,
+      nextBoundPresetId || undefined,
+      effectiveConfig.fallbackProfileId ?? existing.fallbackProfileId,
+    );
+    if (!baseProfile) {
+      showApiNotice('当前 API 地址无效，无法更新连接方案。');
+      return;
+    }
+    const liveGen = store.getGenerationConfig();
+    const nextBoundRegexId = profileBoundRegexPresetId || existing.boundRegexPresetId;
+    const updatedProfile: TavernConnectionProfile = {
+      ...baseProfile,
+      ...(nextBoundRegexId ? { boundRegexPresetId: nextBoundRegexId } : {}),
+      ...(profileCaptureFullSnapshot
+        ? {
+            boundReasoningTemplateId: reasoningTemplate.presetId,
+            ...(liveGen.customStoppingStrings && liveGen.customStoppingStrings.length > 0
+              ? { boundStoppingStrings: [...liveGen.customStoppingStrings].slice(0, 12) }
+              : {}),
+            ...(liveGen.userPromptBias && liveGen.userPromptBias.trim()
+              ? { boundStartReplyWith: liveGen.userPromptBias.trim() }
+              : {}),
+          }
+        : {
+            ...(existing.boundReasoningTemplateId ? { boundReasoningTemplateId: existing.boundReasoningTemplateId } : {}),
+            ...(existing.boundStoppingStrings?.length ? { boundStoppingStrings: existing.boundStoppingStrings } : {}),
+            ...(existing.boundStartReplyWith ? { boundStartReplyWith: existing.boundStartReplyWith } : {}),
+          }),
+    };
+    const result = upsertTavernConnectionProfile(updatedProfile);
+    if (!result.saved) {
+      showApiNotice('连接方案更新失败，本地存储空间可能不足。');
+      return;
+    }
+    setProfiles(result.profiles);
+    setRegexPresets(loadTavernRegexPresets());
+    setProfileNameInput('');
+    try {
+      store.setTavernModelConfig({ ...effectiveConfig, activeProfileId: updatedProfile.id });
+      const savedAfterUpdate = store.getTavernModelConfig();
+      setConfig(savedAfterUpdate);
+      setPersistedModelSnapshot(JSON.stringify(savedAfterUpdate));
+      showApiNotice(`已就地更新当前方案「${updatedProfile.name}」`);
+    } catch (error) {
+      setModelMessage(error instanceof Error ? `方案已更新，但尚未激活：${error.message}` : '方案已更新');
     }
   };
 
@@ -1011,6 +1077,16 @@ export const TavernApiTab: React.FC = () => {
                   >
                     <Plus className="h-3 w-3" />存为方案
                   </button>
+                  {Boolean(config.activeProfileId && profiles.some((p) => p.id === config.activeProfileId)) && (
+                    <button
+                      type="button"
+                      onClick={handleUpdateActiveProfile}
+                      title="用当前模型、参数与快照覆写正在使用的连接方案"
+                      className="flex items-center gap-1 rounded-lg border border-pink-300 bg-white px-2 py-1 text-[10px] font-bold text-pink-600 shadow-xs hover:bg-pink-50 active:scale-95"
+                    >
+                      <Save className="h-3 w-3" />更新当前方案
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1021,6 +1097,11 @@ export const TavernApiTab: React.FC = () => {
                   const boundPreset = profile.boundPresetId
                     ? jailbreakPresets.find((p) => p.id === profile.boundPresetId)
                     : undefined;
+                  const boundRegex = profile.boundRegexPresetId
+                    ? regexPresets.find((r) => r.id === profile.boundRegexPresetId)
+                    : undefined;
+                  const hasReasoningBinding = Boolean(profile.boundReasoningTemplateId && profile.boundReasoningTemplateId !== 'auto');
+                  const hasFullSnapshot = Boolean((profile.boundStoppingStrings && profile.boundStoppingStrings.length > 0) || profile.boundStartReplyWith?.trim());
                   return (
                     <div
                       key={profile.id}
@@ -1034,12 +1115,27 @@ export const TavernApiTab: React.FC = () => {
                         type="button"
                         onClick={() => handleApplyProfile(profile)}
                         className="px-2.5 py-1 text-left"
-                        title={`${profile.protocol.toUpperCase()} · ${profile.model}${boundPreset ? ` · 联动预设: ${boundPreset.name}` : ''}`}
+                        title={`${profile.protocol.toUpperCase()} · ${profile.model}${boundPreset ? ` · 联动预设: ${boundPreset.name}` : ''}${boundRegex ? ` · 正则: ${boundRegex.name}` : ''}${hasReasoningBinding ? ` · 思考模板: ${profile.boundReasoningTemplateId}` : ''}${hasFullSnapshot ? ' · 含停止词/开头引导快照' : ''}`}
                       >
                         <span>{profile.name}</span>
                         {boundPreset && (
                           <span className={`ml-1 rounded px-1 py-0.5 text-[8.5px] font-bold ${isActive ? 'bg-white/20 text-white' : 'bg-violet-50 text-violet-600'}`}>
                             ⇢{boundPreset.name.slice(0, 8)}
+                          </span>
+                        )}
+                        {boundRegex && (
+                          <span className={`ml-1 rounded px-1 py-0.5 text-[8.5px] font-bold ${isActive ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-700'}`}>
+                            ⚡{boundRegex.name.slice(0, 6)}
+                          </span>
+                        )}
+                        {hasReasoningBinding && (
+                          <span className={`ml-1 rounded px-1 py-0.5 text-[8.5px] font-bold ${isActive ? 'bg-white/20 text-white' : 'bg-sky-50 text-sky-700'}`}>
+                            💭思考
+                          </span>
+                        )}
+                        {hasFullSnapshot && (
+                          <span className={`ml-1 rounded px-1 py-0.5 text-[8.5px] font-bold ${isActive ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'}`}>
+                            📦快照
                           </span>
                         )}
                       </button>

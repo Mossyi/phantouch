@@ -37,8 +37,16 @@ import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageC
 import { extractInlineSceneImageDirectives } from '../../core/tavern/tavernInlineSceneImg';
 import { extractInlineQrButtons, stripInlineQrButtonTokens } from '../../core/tavern/tavernQrInlineButtons';
 import { splitImMultiBubbleSegments } from '../../core/tavern/tavernMessageSplitMerge';
-import { ImmersiveStoryCard } from './ImmersiveStoryCard';
-import { TavernSandboxFrame, type TavernSandboxContextSnapshot } from './TavernSandboxFrame';
+import type { TavernSandboxContextSnapshot } from './TavernSandboxFrame';
+const ImmersiveStoryCard = React.lazy(() =>
+  import('./ImmersiveStoryCard').then((m) => ({ default: m.ImmersiveStoryCard })),
+);
+const TavernSandboxFrame = React.lazy(() =>
+  import('./TavernSandboxFrame').then((m) => ({ default: m.TavernSandboxFrame })),
+);
+const TavernAudioPlayer = React.lazy(() =>
+  import('./TavernAudioPlayer').then((m) => ({ default: m.TavernAudioPlayer })),
+);
 import {
   applyStRegexScripts,
   getStRegexScriptsForStoredMessage,
@@ -50,7 +58,6 @@ import { parseImmersiveStory, type ImmersiveCastContext, type ImmersiveMemoryFac
 import { analyzeLogprobsHeatmap } from '../../core/tavern/tavernLogprobsHeatmap';
 import type { ImmersiveTemplate } from '../../core/tavern/immersiveTemplates';
 import { TavernAvatar } from './TavernAvatar';
-import { TavernAudioPlayer } from './TavernAudioPlayer';
 import { formatShockBadgeLabel, isShockHardwareToolName } from '../../core/tavern/tavernShockTagBridge';
 import { blockExternalMediaInMarkup, isRemoteExternalMediaUrl } from '../../core/tavern/tavernExternalMedia';
 import type { ChatMsg } from './TavernChatTab';
@@ -893,18 +900,20 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         })()}
 
         {Array.isArray((msg as any).audios) && (msg as any).audios.length > 0 ? (
-          <div className="my-1.5 space-y-1.5">
-            {((msg as any).audios as Array<{ name?: string; dataUrl?: string }>).map((audio, aIdx) => (
-              audio?.dataUrl ? (
-                <TavernAudioPlayer
-                  key={`msg_audio_${aIdx}_${audio.name || 'clip'}`}
-                  src={audio.dataUrl}
-                  title={audio.name || `语音附件 ${aIdx + 1}`}
-                  isDark={showImmersive}
-                />
-              ) : null
-            ))}
-          </div>
+          <React.Suspense fallback={<div className="my-1.5 h-10 rounded-xl bg-pink-50/60 animate-pulse" />}>
+            <div className="my-1.5 space-y-1.5">
+              {((msg as any).audios as Array<{ name?: string; dataUrl?: string }>).map((audio, aIdx) => (
+                audio?.dataUrl ? (
+                  <TavernAudioPlayer
+                    key={`msg_audio_${aIdx}_${audio.name || 'clip'}`}
+                    src={audio.dataUrl}
+                    title={audio.name || `语音附件 ${aIdx + 1}`}
+                    isDark={showImmersive}
+                  />
+                ) : null
+              ))}
+            </div>
+          </React.Suspense>
         ) : Array.isArray((msg as any).audioLabels) && (msg as any).audioLabels.length > 0 ? (
           <div className="my-1.5 flex flex-wrap gap-1.5">
             {((msg as any).audioLabels as string[]).map((label, aIdx) => (
@@ -993,18 +1002,20 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
 
         {showImmersive && immersiveView && immersive ? (
           <div className="space-y-2">
-            <ImmersiveStoryCard
-              view={immersiveView}
-              wrapProse={wrapOldProse}
-              memory={immersive.memory}
-              template={immersive.template}
-              onPickMove={immersive.onPickMove}
-              onOpenGroupSettings={immersive.onOpenGroupSettings}
-              fontSize={fontSize}
-              searchQuery={searchQuery}
-              forbidExternalMedia={!isUser && forbidExternalMedia}
-              onAllowExternalMedia={onAllowExternalMedia}
-            />
+            <React.Suspense fallback={<div className="h-24 rounded-2xl bg-slate-900/35 animate-pulse" />}>
+              <ImmersiveStoryCard
+                view={immersiveView}
+                wrapProse={wrapOldProse}
+                memory={immersive.memory}
+                template={immersive.template}
+                onPickMove={immersive.onPickMove}
+                onOpenGroupSettings={immersive.onOpenGroupSettings}
+                fontSize={fontSize}
+                searchQuery={searchQuery}
+                forbidExternalMedia={!isUser && forbidExternalMedia}
+                onAllowExternalMedia={onAllowExternalMedia}
+              />
+            </React.Suspense>
             {msg.translatedContent && (
               <div className="rounded-xl border border-amber-300/25 bg-black/30 px-3 py-2 text-rose-100">
                 <div className="mb-1 flex items-center gap-1 text-[9px] font-bold text-amber-200/90">
@@ -1088,21 +1099,25 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 ? blockExternalMediaInMarkup(seg.html, true).content
                 : seg.html;
               return (
-                <TavernSandboxFrame
+                <React.Suspense
                   key={`sb_${segIdx}`}
-                  html={safeSandboxHtml}
-                  context={sandboxContext}
-                  allowWrites={sandboxWritesAllowed}
-                  onRequestAllowWrites={onRequestAllowSandboxWrites}
-                  forbidExternalMedia={forbidExternalMedia}
-                  onTriggerSlash={onSandboxTriggerSlash}
-                  onUpdateVariables={onSandboxUpdateVariables}
-                  onSetInputText={onSandboxSetInputText}
-                  onSetChatMessages={onSandboxSetChatMessages}
-                  onCreateChatMessages={onSandboxCreateChatMessages}
-                  onDeleteChatMessages={onSandboxDeleteChatMessages}
-                  onInjectPrompt={onSandboxInjectPrompt}
-                />
+                  fallback={<div className="h-20 rounded-xl border border-pink-100 bg-pink-50/40 animate-pulse" />}
+                >
+                  <TavernSandboxFrame
+                    html={safeSandboxHtml}
+                    context={sandboxContext}
+                    allowWrites={sandboxWritesAllowed}
+                    onRequestAllowWrites={onRequestAllowSandboxWrites}
+                    forbidExternalMedia={forbidExternalMedia}
+                    onTriggerSlash={onSandboxTriggerSlash}
+                    onUpdateVariables={onSandboxUpdateVariables}
+                    onSetInputText={onSandboxSetInputText}
+                    onSetChatMessages={onSandboxSetChatMessages}
+                    onCreateChatMessages={onSandboxCreateChatMessages}
+                    onDeleteChatMessages={onSandboxDeleteChatMessages}
+                    onInjectPrompt={onSandboxInjectPrompt}
+                  />
+                </React.Suspense>
               );
             })}
             {sandboxHtmlCount > 0 && !sandboxExpanded && (

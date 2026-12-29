@@ -101,7 +101,7 @@ test('#6 saves and normalizes three card lock fields', () => {
 test('#7 all scene building paths carry the disabled time policy', () => {
   const range=chat.slice(chat.indexOf('const buildSafeScenePrompt'),chat.indexOf('const createDebugDiagnosticReport'));
   assert.equal((range.match(/const sceneMacroPrivacy = \{ allowDeviceTime: currentGen\.allowAiReadDeviceTime === true \}/g)??[]).length,2);
-  assert.match(range,/buildEnchantedSystemPrompt\(safeSpeaker, \{ user: userName, \.\.\.sceneMacroPrivacy \}/);
+  assert.match(range,/buildEnchantedSystemPrompt\(safeSpeaker, \{ user: userName,(?: persona: playerContext,)? \.\.\.sceneMacroPrivacy \}/);
   assert.match(chat,/const jbMacroCtx = \{ char: speaker\.name, user: tavernModelConfig\.userName, allowDeviceTime: currentGenerationConfig\.allowAiReadDeviceTime === true \}/);
   assert.doesNotMatch(cards.TavernCardParser.buildEnchantedSystemPrompt(card,{user:'Sample',allowDeviceTime:false}),/Clock \d\d:\d\d/);
   assert.match(cards.TavernCardParser.buildEnchantedSystemPrompt(card,{user:'Sample',allowDeviceTime:true}),/Clock \d\d:\d\d/);

@@ -1,28 +1,15 @@
 import { createTavernDocumentId } from '../../core/tavern/tavernDocumentBridge';
 import { useTavernDocumentBridge } from './useTavernDocumentBridge';
 import { useOverlayBack } from './useOverlayBack';
-import { DelimitedListTextarea } from './DelimitedListInput';
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  Code2,
-  Copy,
-  Download,
   FileUp,
-  FlaskConical,
-  Layers,
-  MessageSquarePlus,
-  Pencil,
-  Plus,
   Power,
   Puzzle,
-  Save,
-  Search,
   Trash2,
-  X,
 } from 'lucide-react';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
-import { readPersistedTavernActiveBranchId } from '../../core/tavern/tavernBranchMemory';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import {
   InstalledStExtension,
@@ -38,25 +25,15 @@ import {
   saveInstalledStExtensions,
 } from '../../core/tavern/stExtensionHost';
 import {
-  BUILT_IN_ST_REGEX_PACKS,
   MAX_ST_REGEX_SCRIPTS,
-  MAX_TAVERN_REGEX_PRESETS,
   SillyTavernRegexScript,
   TavernRegexPreset,
-  applyTavernRegexPresetById,
-  captureTavernRegexPreset,
   debugStRegexScripts,
-  duplicateStRegexScript,
-  exportSingleStRegexScriptJson,
   exportStRegexScriptsJson,
   importStRegexScripts,
-  installBuiltInStRegexPack,
   loadGlobalStRegexScripts,
   loadTavernRegexPresets,
-  moveStRegexScript,
   saveGlobalStRegexScripts,
-  saveTavernRegexPresets,
-  testStRegexScriptLive,
 } from '../../core/tavern/tavernRegexScripts';
 import {
   loadTavernExtensionMasterState,
@@ -72,16 +49,12 @@ import {
 } from '../../core/tavern/tavernMcpClient';
 import { exportTextFile } from '../../core/ui/exportFile';
 import {
-  BUILT_IN_QR_STARTER_PACKS,
   MAX_QUICK_REPLY_SETS,
   TavernQuickReplyItem,
   TavernQuickReplySet,
-  duplicateQuickReplySet,
   exportSillyTavernQuickReplyJson,
   importSillyTavernQuickReplyJson,
-  installBuiltInQuickReplyPack,
   loadTavernQuickReplySets,
-  moveQuickReplyItem,
   saveTavernQuickReplySets,
 } from '../../core/tavern/tavernQuickReplies';
 

@@ -300,6 +300,18 @@ export class SignInCodeEngine {
       || /^ycy_tavern_scene_tracker_v1_[a-zA-Z0-9_-]{1,160}$/.test(key);
   }
 
+  private static sanitizePlainDictionary(value: unknown, depth = 0): unknown {
+    if (depth > 20) return null;
+    if (Array.isArray(value)) return value.map((item) => this.sanitizePlainDictionary(item, depth + 1));
+    if (!value || typeof value !== 'object') return value;
+    const clean: Record<string, unknown> = Object.create(null);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (['__proto__', 'prototype', 'constructor'].includes(k)) continue;
+      clean[k] = this.sanitizePlainDictionary(v, depth + 1);
+    }
+    return clean;
+  }
+
   private static redactSecrets(value: unknown, depth = 0, matchPresentation = false, parentKey = ''): unknown {
     if (depth > 30) return null;
     if (Array.isArray(value)) return value.map((item) => this.redactSecrets(item, depth + 1, matchPresentation, parentKey));
@@ -323,6 +335,14 @@ export class SignInCodeEngine {
         clean[field] = isSensitiveHeader ? '' : item;
         continue;
       }
+      // Wave 74: 保留分支会话 RPG/MVU 变量表（variables）与 V3 角色卡资源表（v3Assets/v3AssetTypes），避免 secret_ending / love_token / door_password 等剧情键被误擦除
+      if (
+        (normalizedField === 'variables' || normalizedField === 'v3assets' || normalizedField === 'v3assettypes')
+        && item && typeof item === 'object' && !Array.isArray(item)
+      ) {
+        clean[field] = this.sanitizePlainDictionary(item, depth + 1);
+        continue;
+      }
       const isNonSecretTokenField = typeof item === 'boolean'
         || typeof item === 'number'
         || normalizedField.endsWith('tokens')
@@ -330,6 +350,7 @@ export class SignInCodeEngine {
         || normalizedField.endsWith('tokencount')
         || normalizedField.endsWith('tokencap')
         || normalizedField.endsWith('tokenlimit')
+        || normalizedField === 'openaitokenlimitparameter'
         || normalizedField === 'tokenspersec'
         || (isLogprobEntry && normalizedField === 'token')
         || (isLogitBiasEntry && normalizedField === 'token');

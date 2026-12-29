@@ -136,6 +136,8 @@ export interface TavernJailbreakEntry {
   position: TavernJailbreakPosition;
   /** 仅 position === 'in_chat' 时生效：0 = 紧贴最新消息末尾，N = 从末尾往前数第 N 条 */
   depth: number;
+  /** Wave 74 (ST 1.20.2): 精确区分相对位置 (0, Prompt Order 段末) 与显式聊天内深度注入 (1, @D0..@DN) */
+  injectionPosition?: 0 | 1;
   /** 同深度下的注入顺序（对应 SillyTavern injection_order，升序，默认 100） */
   order?: number;
   /** 可选结构槽位标记（对应 SillyTavern marker）：把角色卡、世界书、记忆、历史当普通积木自由混排 */
@@ -625,6 +627,9 @@ export const createEmptyTavernJailbreakEntry = (
     role: position === 'prefill' ? 'assistant' : sanitizeRole(overrides.role, defaultRole),
     position,
     depth: position === 'in_chat' ? boundedDepth(overrides.depth, 0) : 0,
+    ...(position === 'in_chat' && (overrides.injectionPosition === 0 || overrides.injectionPosition === 1)
+      ? { injectionPosition: overrides.injectionPosition }
+      : {}),
     order: boundedOrder(overrides.order, 100),
     ...(triggers ? { triggers } : {}),
     ...(overrides.forbidOverrides === true ? { forbidOverrides: true } : {}),
@@ -725,6 +730,10 @@ export const normalizeTavernJailbreakEntry = (
   const position = sanitizePosition(raw.position, 'in_chat');
   const maxLen = position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH;
   const triggers = sanitizeTriggers(raw.triggers);
+  const rawInjPos = raw.injectionPosition ?? raw.injection_position;
+  const injectionPosition: 0 | 1 | undefined = position === 'in_chat'
+    ? (rawInjPos === 1 || rawInjPos === '1' ? 1 : (rawInjPos === 0 || rawInjPos === '0' ? 0 : undefined))
+    : undefined;
   return {
     id: sanitizeId(raw.id, `entry_${index + 1}`),
     name: sanitizeName(raw.name, `条目 ${index + 1}`),
@@ -732,6 +741,7 @@ export const normalizeTavernJailbreakEntry = (
     role: position === 'prefill' ? 'assistant' : sanitizeRole(raw.role, 'system'),
     position,
     depth: position === 'in_chat' ? boundedDepth(raw.depth, 0) : 0,
+    ...(injectionPosition !== undefined ? { injectionPosition } : {}),
     order: boundedOrder(raw.order, 100),
     ...(triggers ? { triggers } : {}),
     ...(raw.forbidOverrides === true || raw.forbid_overrides === true ? { forbidOverrides: true } : {}),
@@ -1794,7 +1804,10 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
         prefillMsgs.push({ id: `jb_pf_${index}_${now}`, role: 'assistant', content: expanded, timestamp: now + index + 1 });
       } else if (
         entry.position === 'in_chat'
-        && (boundedDepth(entry.depth, 0) > 0 || chatHistoryMarkerIdx < 0 || index < chatHistoryMarkerIdx)
+        && (
+          entry.injectionPosition === 1
+          || (entry.injectionPosition !== 0 && (boundedDepth(entry.depth, 0) > 0 || chatHistoryMarkerIdx < 0 || index < chatHistoryMarkerIdx))
+        )
       ) {
         const targetIndex = resolveDepthTargetIndex(baseMessages, boundedDepth(entry.depth, 0));
         const bucket = inChatBuckets.get(targetIndex) ?? [];
@@ -2420,6 +2433,7 @@ const parseSillyTavernPreset = (
       role,
       position,
       depth,
+      ...(position === 'in_chat' ? { injectionPosition: isInChat ? 1 : 0 } : {}),
       order: boundedOrder(raw.injection_order, 100),
       triggers: mappedTriggers,
       forbidOverrides: raw.forbid_overrides === true,
@@ -2820,7 +2834,8 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
         });
         order.push({ identifier: meta.identifier, enabled: entry.enabled });
       } else {
-        const forceInChat = entry.position === 'in_chat' && (entry.depth > 0 || chatHistIdx < 0 || idx < chatHistIdx);
+        const forceInChat = entry.position === 'in_chat'
+          && (entry.injectionPosition === 1 || (entry.injectionPosition !== 0 && (entry.depth > 0 || chatHistIdx < 0 || idx < chatHistIdx)));
         pushEntry(entry, forceInChat ? 1 : 0);
       }
     });
@@ -2838,7 +2853,7 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
     afterSys.forEach((e) => pushEntry(e, 0));
     prompts.push({ identifier: 'chatHistory', name: 'Chat History', system_prompt: true, marker: true });
     order.push({ identifier: 'chatHistory', enabled: true });
-    inChat.forEach((e) => pushEntry(e, e.depth > 0 ? 1 : 0));
+    inChat.forEach((e) => pushEntry(e, (e.injectionPosition === 1 || (e.injectionPosition !== 0 && e.depth > 0)) ? 1 : 0));
     prefills.forEach((e) => pushEntry(e, 0));
   }
 

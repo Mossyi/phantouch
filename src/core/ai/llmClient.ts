@@ -29,6 +29,7 @@ import {
   type CustomRequestMacroContext,
   type LlmApiProtocol,
   type LlmFinishReason,
+  type LlmJsonSchemaConfig,
   type LlmReasoningEffort,
   type LlmTokenLogprob,
   type LlmUsageStats,
@@ -42,7 +43,7 @@ import {
 } from './instructTemplates';
 
 export { describeEarlyStopWarning } from './nativeProviderAdapters';
-export type { LlmApiProtocol, LlmReasoningEffort, LlmTokenLogprob, LlmUsageStats, LlmWebCitation } from './nativeProviderAdapters';
+export type { LlmApiProtocol, LlmJsonSchemaConfig, LlmReasoningEffort, LlmTokenLogprob, LlmUsageStats, LlmWebCitation } from './nativeProviderAdapters';
 export type { InstructTemplateId } from './instructTemplates';
 
 export interface NormalizedLlmToolCall {
@@ -123,6 +124,8 @@ export interface LlmGenerationOptions {
   instructTemplate?: InstructTemplateId;
   customHeaders?: Record<string, string>;
   customBody?: Record<string, unknown>;
+  /** Wave 74 (ST 1.20.2): 跨协议结构化输出 JSON Schema 约束 */
+  jsonSchema?: LlmJsonSchemaConfig;
 }
 
 export interface LlmSendRuntimeOptions {
@@ -141,6 +144,8 @@ export interface LlmSendRuntimeOptions {
   requestMacroContext?: CustomRequestMacroContext;
   /** Wave 52: 推理模型实时思考流增量回调（OpenAI reasoning_content / Claude thinking_delta / Gemini thought） */
   onReasoningDelta?: (fullReasoning: string) => void;
+  /** Wave 74 (ST 1.20.2): 本次请求级结构化输出 JSON Schema 约束 */
+  jsonSchema?: LlmJsonSchemaConfig;
 }
 
 interface LlmCallRuntimeContext {
@@ -150,6 +155,7 @@ interface LlmCallRuntimeContext {
   customTools?: Array<Record<string, unknown>>;
   requestMacroContext?: CustomRequestMacroContext;
   onReasoningDelta?: (fullReasoning: string) => void;
+  jsonSchema?: LlmJsonSchemaConfig;
 }
 
 export const isOpenAiMaxCompletionModelForRequest = (rawUrl: string, model?: string): boolean => {
@@ -172,11 +178,13 @@ export const resolveOpenAiReasoningEffortForModel = (
   if (/(?:^|\/\/)(?:api\.)?x\.ai\b/i.test(rawUrl) && /(?:^|\/)grok-4(?:[-_.]|$)/i.test(trimmedModel)) {
     return undefined;
   }
-  // Wave 71 + 73: DeepSeek / 智谱 BigModel / 阿里云 DashScope Qwen3 / Moonshot Kimi 使用专用思考字段而非 reasoning_effort
+  // Wave 71 + 73 + 74: DeepSeek / 智谱 BigModel / 阿里云 DashScope Qwen3 / Moonshot Kimi / 硅基流动 SiliconFlow / 火山方舟 Ark Chat 使用专用思考字段而非 reasoning_effort
   if (/(?:^|\/\/)api\.deepseek\.com\b/i.test(rawUrl)) return undefined;
   if (/(?:^|\/\/)open\.bigmodel\.cn\b/i.test(rawUrl) && /glm-(?:4\.[5-9]|[5-9])/i.test(trimmedModel)) return undefined;
   if (/(?:^|\/\/)dashscope(?:-[a-z]+)?\.aliyuncs\.com\b/i.test(rawUrl) && /qwen-?3|qwq/i.test(trimmedModel)) return undefined;
   if (/(?:^|\/\/)api\.moonshot\.(?:cn|ai)\b/i.test(rawUrl)) return undefined;
+  if (/(?:^|\/\/)api\.siliconflow\.(?:cn|com)\b/i.test(rawUrl)) return undefined;
+  if (!forResponsesApi && /(?:^|\/\/)ark\.[^/]+\.(?:volces\.com|bytepluses\.com)\/api\/v3(?:\/|$)/i.test(rawUrl)) return undefined;
   const isOfficialOpenAi = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
   if (!isOfficialOpenAi || reasoningEffort !== 'max') return reasoningEffort;
   const gptMajor = /^(?:openai\/)?gpt-(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(trimmedModel)?.[1];
@@ -251,7 +259,7 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
 
 const shouldDropExtraParams = (status: number, responseText: string): boolean => {
   if (status !== 400 && status !== 422) return false;
-  return /reasoning_effort|service_tier|verbosity|modalities|top_k|min_p|repetition_penalty|presence_penalty|frequency_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported|not supported/i.test(String(responseText || ''));
+  return /reasoning_effort|\breasoning\b|enable_thinking|thinking_budget|\bthinking\b|service_tier|verbosity|modalities|top_k|min_p|repetition_penalty|presence_penalty|frequency_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported|not supported/i.test(String(responseText || ''));
 };
 
 const extractOpenAiTextContent = (content: unknown): string | undefined => {
@@ -493,6 +501,9 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(instructTemplate ? { instructTemplate } : {}),
     ...(raw.customHeaders && typeof raw.customHeaders === 'object' && !Array.isArray(raw.customHeaders) ? { customHeaders: raw.customHeaders } : {}),
     ...(raw.customBody && typeof raw.customBody === 'object' && !Array.isArray(raw.customBody) ? { customBody: raw.customBody } : {}),
+    ...(raw.jsonSchema && typeof raw.jsonSchema === 'object' && !Array.isArray(raw.jsonSchema) && raw.jsonSchema.schema && typeof raw.jsonSchema.schema === 'object'
+      ? { jsonSchema: raw.jsonSchema }
+      : {}),
   };
 };
 
@@ -528,11 +539,14 @@ export const buildAdvancedOpenAiSamplerBody = (
     openRouterProviderBlock.allow_fallbacks = gen.openRouterAllowFallbacks !== false;
   }
   const openRouterReasoning: Record<string, unknown> = {};
-  if (gen.reasoningEffort && gen.reasoningEffort !== 'none') {
-    openRouterReasoning.effort = gen.reasoningEffort;
-  }
-  if (typeof gen.thinkingBudget === 'number' && gen.thinkingBudget >= 1024) {
+  if (gen.reasoningEffort === 'none') {
+    // Wave 74: OpenRouter 显式关闭推理必须发送 { enabled: false }，避免默认推理模型继续烧思考 token
+    openRouterReasoning.enabled = false;
+  } else if (typeof gen.thinkingBudget === 'number' && gen.thinkingBudget >= 1024) {
+    // Wave 74: OpenRouter reasoning.max_tokens 与 reasoning.effort 严格互斥（同时发送返回 HTTP 400）
     openRouterReasoning.max_tokens = Math.min(32_768, Math.round(gen.thinkingBudget));
+  } else if (gen.reasoningEffort) {
+    openRouterReasoning.effort = gen.reasoningEffort;
   }
   const openRouterFallbackList = isOpenRouter && gen.openRouterFallbackModels && gen.openRouterFallbackModels.length > 0
     ? [...new Set([effectiveModel, ...gen.openRouterFallbackModels].filter((m): m is string => typeof m === 'string' && m.trim().length > 0))].slice(0, 6)
@@ -557,10 +571,12 @@ export const buildAdvancedOpenAiSamplerBody = (
   const isZhipuBigModel = /(?:^|\/\/)open\.bigmodel\.cn\b/i.test(baseUrl) && /glm-(?:4\.[5-9]|[5-9])/i.test(effectiveModel || '');
   const isMoonshotThinking = /(?:^|\/\/)api\.moonshot\.(?:cn|ai)\b/i.test(baseUrl) && /kimi-k2(?:\.5|-thinking)/i.test(effectiveModel || '');
   const isDashScopeQwenThinking = /(?:^|\/\/)dashscope(?:-[a-z]+)?\.aliyuncs\.com\b/i.test(baseUrl) && /qwen-?3|qwq/i.test(effectiveModel || '');
+  const isSiliconFlow = /(?:^|\/\/)api\.siliconflow\.(?:cn|com)\b/i.test(baseUrl);
+  const isVolcengineArkChat = /(?:^|\/\/)ark\.[^/]+\.(?:volces\.com|bytepluses\.com)\/api\/v3(?:\/|$)/i.test(baseUrl);
   const providerThinkingExtras: Record<string, unknown> = {};
-  if ((isDeepSeekOfficial || isZhipuBigModel || isMoonshotThinking) && gen.reasoningEffort) {
+  if ((isDeepSeekOfficial || isZhipuBigModel || isMoonshotThinking || isVolcengineArkChat) && gen.reasoningEffort) {
     providerThinkingExtras.thinking = { type: gen.reasoningEffort === 'none' ? 'disabled' : 'enabled' };
-  } else if (isDashScopeQwenThinking && gen.reasoningEffort) {
+  } else if ((isDashScopeQwenThinking || isSiliconFlow) && gen.reasoningEffort) {
     providerThinkingExtras.enable_thinking = gen.reasoningEffort !== 'none';
     if (gen.reasoningEffort !== 'none' && typeof gen.thinkingBudget === 'number' && gen.thinkingBudget >= 1024) {
       providerThinkingExtras.thinking_budget = Math.min(32_768, Math.round(gen.thinkingBudget));
@@ -1400,6 +1416,7 @@ export class LLMClient {
           geminiMediaResolution: this.generation.geminiMediaResolution,
           requestInlineImages: this.generation.requestInlineImages,
           requestImageAspectRatio: this.generation.requestImageAspectRatio,
+          jsonSchema: runtimeOptions?.jsonSchema || this.generation.jsonSchema,
           excludeBodyParams: this.generation.excludeBodyParams,
           customHeaders: expandedCustomHeaders,
           customBody: expandedCustomBody,
@@ -1687,6 +1704,9 @@ export class LLMClient {
         requestMacroContext: effectiveMacroCtx,
         ...(runtimeOptions?.onReasoningDelta ? { onReasoningDelta: runtimeOptions.onReasoningDelta } : {}),
         ...(customTools ? { customTools } : {}),
+        ...((runtimeOptions?.jsonSchema || this.generation.jsonSchema)
+          ? { jsonSchema: runtimeOptions?.jsonSchema || this.generation.jsonSchema }
+          : {}),
       };
       // Tool calls stay buffered until the SSE response finishes, so incomplete JSON
       // can never reach a hardware action while ordinary text appears immediately.
@@ -2128,6 +2148,8 @@ export class LLMClient {
     let includeLogprobs = !useResponsesApi && !compiledInstruct && !isDeepSeekReasoner && this.generation.enableLogprobs === true;
     let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true && (!useResponsesApi || !isArkPlanResponses);
     let includeInlineImages = !useResponsesApi && !compiledInstruct && this.generation.requestInlineImages === true;
+    const effectiveJsonSchema = callCtx.jsonSchema || this.generation.jsonSchema;
+    let includeJsonSchema = !compiledInstruct && Boolean(effectiveJsonSchema?.schema);
     let includeReasoningSummary = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
     let swappedMaxCompletionTokens = false;
     let droppedTemperature = false;
@@ -2141,6 +2163,7 @@ export class LLMClient {
     let droppedLogprobs = false;
     let droppedWebSearch = false;
     let droppedInlineImages = false;
+    let droppedJsonSchema = false;
     let responseText = '';
     let resp: Response | null = null;
     while (resp === null || !resp.ok) {
@@ -2173,6 +2196,22 @@ export class LLMClient {
             ...(includeReasoningSummary ? { summary: 'auto' } : {}),
           }
         : undefined;
+      const responsesTextConfig: Record<string, unknown> = {
+        ...(includeVerbosity && this.generation.verbosity && this.generation.verbosity !== 'auto'
+          ? { verbosity: this.generation.verbosity }
+          : {}),
+        ...(includeJsonSchema && effectiveJsonSchema?.schema
+          ? {
+              format: {
+                type: 'json_schema',
+                name: effectiveJsonSchema.name || 'structured_output',
+                ...(effectiveJsonSchema.description ? { description: effectiveJsonSchema.description } : {}),
+                schema: effectiveJsonSchema.schema,
+                ...(effectiveJsonSchema.strict !== undefined ? { strict: effectiveJsonSchema.strict } : {}),
+              },
+            }
+          : {}),
+      };
       const baseRawBody: Record<string, unknown> = useResponsesApi
         ? {
             model: this.config.model || 'doubao-seed-2.1-lite',
@@ -2190,9 +2229,7 @@ export class LLMClient {
             ...(isOfficialOpenAiResp && this.generation.enablePromptCache && this.generation.openAiPromptCacheKey
               ? { prompt_cache_key: this.generation.openAiPromptCacheKey }
               : {}),
-            ...(includeVerbosity && this.generation.verbosity && this.generation.verbosity !== 'auto'
-              ? { text: { verbosity: this.generation.verbosity } }
-              : {}),
+            ...(Object.keys(responsesTextConfig).length > 0 ? { text: responsesTextConfig } : {}),
             ...(responsesTools.length > 0 ? { tools: responsesTools } : {}),
           }
         : compiledInstruct
@@ -2211,6 +2248,19 @@ export class LLMClient {
               ...extraBody,
               ...webSearchExtra,
               ...(includeInlineImages ? { modalities: ['text', 'image'] } : {}),
+              ...(includeJsonSchema && effectiveJsonSchema?.schema
+                ? {
+                    response_format: {
+                      type: 'json_schema',
+                      json_schema: {
+                        name: effectiveJsonSchema.name || 'structured_output',
+                        ...(effectiveJsonSchema.description ? { description: effectiveJsonSchema.description } : {}),
+                        schema: effectiveJsonSchema.schema,
+                        ...(effectiveJsonSchema.strict !== undefined ? { strict: effectiveJsonSchema.strict } : {}),
+                      },
+                    },
+                  }
+                : {}),
               model: this.config.model || 'deepseek-chat',
               messages: wireMessages,
               ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
@@ -2259,6 +2309,11 @@ export class LLMClient {
           droppedReasoningSummary = true;
           retried = true;
         }
+        if (!droppedJsonSchema && includeJsonSchema && isBadRequest && /text\.format|json_schema|response_format|structured|schema/i.test(responseText)) {
+          includeJsonSchema = false;
+          droppedJsonSchema = true;
+          retried = true;
+        }
         if (!retried) break;
         continue;
       }
@@ -2276,6 +2331,11 @@ export class LLMClient {
       if (!droppedInlineImages && includeInlineImages && isBadRequest && /modalit|image.*(?:not support|unsupported|invalid)|output.*image/i.test(responseText)) {
         includeInlineImages = false;
         droppedInlineImages = true;
+        retried = true;
+      }
+      if (!droppedJsonSchema && includeJsonSchema && isBadRequest && /response_format|json_schema|structured|schema/i.test(responseText)) {
+        includeJsonSchema = false;
+        droppedJsonSchema = true;
         retried = true;
       }
       if (!droppedLogprobs && includeLogprobs && isBadRequest && /logprobs|top_logprobs/i.test(responseText)) {
@@ -2605,6 +2665,8 @@ export class LLMClient {
     let includeLogprobs = !compiledInstruct && !isDeepSeekReasonerStream && this.generation.enableLogprobs === true;
     let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true;
     let includeInlineImages = !compiledInstruct && this.generation.requestInlineImages === true;
+    const effectiveStreamJsonSchema = callCtx.jsonSchema || this.generation.jsonSchema;
+    let includeJsonSchema = !compiledInstruct && Boolean(effectiveStreamJsonSchema?.schema);
     let droppedStop = false;
     let droppedTopP = false;
     let droppedStreamOptions = false;
@@ -2613,6 +2675,7 @@ export class LLMClient {
     let droppedLogprobs = false;
     let droppedWebSearch = false;
     let droppedInlineImages = false;
+    let droppedJsonSchema = false;
     let resp: Response | null = null;
     let responseText = '';
     while (resp === null || !resp.ok) {
@@ -2652,6 +2715,19 @@ export class LLMClient {
             ...extraBody,
             ...webSearchExtra,
             ...(includeInlineImages ? { modalities: ['text', 'image'] } : {}),
+            ...(includeJsonSchema && effectiveStreamJsonSchema?.schema
+              ? {
+                  response_format: {
+                    type: 'json_schema',
+                    json_schema: {
+                      name: effectiveStreamJsonSchema.name || 'structured_output',
+                      ...(effectiveStreamJsonSchema.description ? { description: effectiveStreamJsonSchema.description } : {}),
+                      schema: effectiveStreamJsonSchema.schema,
+                      ...(effectiveStreamJsonSchema.strict !== undefined ? { strict: effectiveStreamJsonSchema.strict } : {}),
+                    },
+                  },
+                }
+              : {}),
             model: this.config.model || 'deepseek-chat',
             messages: wireMessages,
             ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature, this.generation.reasoningEffort) } : {}),
@@ -2697,6 +2773,11 @@ export class LLMClient {
       if (!droppedInlineImages && includeInlineImages && isBadRequest && /modalit|image.*(?:not support|unsupported|invalid)|output.*image/i.test(responseText)) {
         includeInlineImages = false;
         droppedInlineImages = true;
+        retried = true;
+      }
+      if (!droppedJsonSchema && includeJsonSchema && isBadRequest && /response_format|json_schema|structured|schema/i.test(responseText)) {
+        includeJsonSchema = false;
+        droppedJsonSchema = true;
         retried = true;
       }
       if (!droppedLogprobs && includeLogprobs && isBadRequest && /logprobs|top_logprobs/i.test(responseText)) {
@@ -2943,6 +3024,8 @@ export class LLMClient {
     let includeStreamTemp = !isStreamResponsesReasoningLocked;
     let includeStreamVerbosity = Boolean(this.generation.verbosity && this.generation.verbosity !== 'auto');
     let includeStreamWebSearch = this.generation.enableWebSearch === true && !isArkPlanStreamResp;
+    const effectiveStreamRespJsonSchema = callCtx.jsonSchema || this.generation.jsonSchema;
+    let includeStreamJsonSchema = Boolean(effectiveStreamRespJsonSchema?.schema);
     const cleanApiKey = sanitizeApiKeyForHeader(this.config.apiKey);
     const safeCustomHeaders = stripConflictingHeaders(
       expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext),
@@ -2964,6 +3047,22 @@ export class LLMClient {
         ...activeResponsesTools,
         ...(includeStreamWebSearch ? [{ type: 'web_search_preview' }] : []),
       ];
+      const streamResponsesTextConfig: Record<string, unknown> = {
+        ...(includeStreamVerbosity && this.generation.verbosity && this.generation.verbosity !== 'auto'
+          ? { verbosity: this.generation.verbosity }
+          : {}),
+        ...(includeStreamJsonSchema && effectiveStreamRespJsonSchema?.schema
+          ? {
+              format: {
+                type: 'json_schema',
+                name: effectiveStreamRespJsonSchema.name || 'structured_output',
+                ...(effectiveStreamRespJsonSchema.description ? { description: effectiveStreamRespJsonSchema.description } : {}),
+                schema: effectiveStreamRespJsonSchema.schema,
+                ...(effectiveStreamRespJsonSchema.strict !== undefined ? { strict: effectiveStreamRespJsonSchema.strict } : {}),
+              },
+            }
+          : {}),
+      };
       const baseStreamResponsesBody: Record<string, unknown> = {
         model: this.config.model || 'doubao-seed-2.1-lite',
         input: convertChatMessagesToResponsesInput(sanitizeOpenAiWireMessages(messages)),
@@ -2980,9 +3079,7 @@ export class LLMClient {
         ...(isOfficialOpenAiStreamResp && this.generation.enablePromptCache && this.generation.openAiPromptCacheKey
           ? { prompt_cache_key: this.generation.openAiPromptCacheKey }
           : {}),
-        ...(includeStreamVerbosity && this.generation.verbosity && this.generation.verbosity !== 'auto'
-          ? { text: { verbosity: this.generation.verbosity } }
-          : {}),
+        ...(Object.keys(streamResponsesTextConfig).length > 0 ? { text: streamResponsesTextConfig } : {}),
         ...(streamTools.length > 0 ? { tools: streamTools } : {}),
       };
       const body = applyExcludeBodyParams(
@@ -3024,6 +3121,10 @@ export class LLMClient {
       }
       if (includeStreamReasoningSummary && isBad && /reasoning.*summary|verified|organization must be verified/i.test(responseText)) {
         includeStreamReasoningSummary = false;
+        retried = true;
+      }
+      if (includeStreamJsonSchema && isBad && /text\.format|json_schema|response_format|structured|schema/i.test(responseText)) {
+        includeStreamJsonSchema = false;
         retried = true;
       }
       if (!retried || reply.length > 0) break;

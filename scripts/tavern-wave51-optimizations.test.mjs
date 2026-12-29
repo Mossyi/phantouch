@@ -350,7 +350,7 @@ test('Items #3, #6-chat, #7: In-chat worldbooks, sandbox UX, composer fixes, sco
   assert.match(chatSrc, /setChatLockedPersonaId\(sessKey,\s*preset\.id\)/);
   assert.match(chatSrc, /activeQuickReplies\.length > 0 && !showQrBar/);
   assert.match(chatSrc, /const toggleComposerDrawer =/);
-  assert.match(chatSrc, /sandboxContext=\{!isUser && \/<\[a-z!\/\]\/i\.test\(msg\.content\)/);
+  assert.match(chatSrc, /sandboxContext=\{!isUser && \((?:detectRichHtmlCardMarkup\(msg\.content\)|\/<\[a-z!\/\]\/i\.test\(msg\.content\))/);
   assert.match(chatSrc, /data-testid="tavern-floating-scroll-nav"/);
   assert.match(chatSrc, /AI 生成中 · 回底/);
 

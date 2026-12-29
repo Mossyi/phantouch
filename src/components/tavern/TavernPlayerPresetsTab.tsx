@@ -7,23 +7,27 @@ import { Share } from '@capacitor/share';
 import {
   BookOpen,
   Check,
+  Copy,
   Download,
   FileUp,
   Pencil,
   Plus,
   Save,
+  Search,
   Trash2,
   UserRound,
   X,
 } from 'lucide-react';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
+import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import {
   MAX_TAVERN_PLAYER_PRESETS,
   TAVERN_PERSONA_POSITION_LABELS,
 } from '../../core/tavern/tavernPlayerPresets';
 import { loadTavernWorldbooks, TAVERN_WORLDBOOKS_CHANGED_EVENT } from '../../core/tavern/tavernWorldbooks';
 import { TavernPersonaInjectionPosition, TavernPlayerPreset, TavernPlayerProfile } from '../../core/tavern/tavernTypes';
+import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
 
 type Panel = 'identity' | 'presets';
 type PresetDraft = Pick<TavernPlayerPreset, 'id' | 'name' | 'description' | 'prompt' | 'enabled' | 'boundCardIds' | 'boundTags' | 'boundWorldbookIds' | 'position' | 'depth' | 'role'>;
@@ -50,8 +54,13 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   const lastSavedIdentityRef = useRef(profile.identity);
   const [draft, setDraft] = useState<PresetDraft | null>(null);
   const [notice, setNotice] = useState('');
+  const [presetSearch, setPresetSearch] = useState('');
   const [cardBindingSearch, setCardBindingSearch] = useState('');
   const [wbBindingSearch, setWbBindingSearch] = useState('');
+  const [identityCursor, setIdentityCursor] = useState(0);
+  const [draftPromptCursor, setDraftPromptCursor] = useState(0);
+  const identityTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const draftPromptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [, setBindingRefreshTick] = useState(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useScrollIntoView<HTMLDivElement>(draft ? (draft.id || 'new-preset') : null);
@@ -244,6 +253,43 @@ export const TavernPlayerPresetsTab: React.FC = () => {
 
   const enabledCount = profile.presets.filter((preset) => preset.enabled).length;
   const isIdentityDirty = identity !== lastSavedIdentityRef.current;
+  const identityTokens = estimateTavernTokenCount(identity);
+  const draftPromptTokens = draft ? estimateTavernTokenCount(draft.prompt) : 0;
+  const normalizedPresetQuery = presetSearch.trim().toLowerCase();
+  const visiblePresets = normalizedPresetQuery
+    ? profile.presets.filter((p) => (
+        p.name.toLowerCase().includes(normalizedPresetQuery)
+        || p.description.toLowerCase().includes(normalizedPresetQuery)
+        || p.prompt.toLowerCase().includes(normalizedPresetQuery)
+        || (p.boundTags || []).some((t) => t.toLowerCase().includes(normalizedPresetQuery))
+      ))
+    : profile.presets;
+
+  const clonePreset = (preset: TavernPlayerPreset) => {
+    if (profile.presets.length >= MAX_TAVERN_PLAYER_PRESETS) {
+      showNotice(`玩家预设已达上限（最多 ${MAX_TAVERN_PLAYER_PRESETS} 条）`);
+      return;
+    }
+    const copyName = `${preset.name} (副本)`.slice(0, 80);
+    const saved = store.upsertPlayerPreset({
+      name: copyName,
+      description: preset.description,
+      prompt: preset.prompt,
+      enabled: false,
+      boundCardIds: preset.boundCardIds ? [...preset.boundCardIds] : undefined,
+      boundTags: preset.boundTags ? [...preset.boundTags] : undefined,
+      boundWorldbookIds: preset.boundWorldbookIds ? [...preset.boundWorldbookIds] : undefined,
+      position: preset.position || 'in_prompt',
+      depth: preset.depth ?? 2,
+      role: preset.role || 'system',
+    });
+    if (!saved) {
+      showNotice('克隆失败，未保存');
+      return;
+    }
+    refresh();
+    showNotice(`已克隆人设「${copyName}」（默认关闭，可按需启用）`);
+  };
 
   return (
     <div className="space-y-4 text-[#263247]">
@@ -275,9 +321,34 @@ export const TavernPlayerPresetsTab: React.FC = () => {
               </div>
               <p className="mt-1 text-[10px] font-medium leading-relaxed text-slate-500">告诉 AI 你是谁、希望被怎样称呼，以及稳定的背景信息。内容会自动加入所有酒馆对话，但不会代替你发言。</p>
             </div>
-            <textarea value={identity} onChange={(event) => setIdentity(event.target.value)} maxLength={12_000} rows={10} placeholder="例如：我叫小明，是一名大学生。请称呼我为小明；我喜欢轻松、带有剧情感的互动……" className="w-full resize-y rounded-2xl border border-pink-100 bg-white/90 p-3 text-xs font-medium leading-6 text-slate-800 outline-none placeholder:text-slate-400 focus:border-pink-400 shadow-xs" />
+            <textarea
+              ref={identityTextareaRef}
+              value={identity}
+              onChange={(event) => {
+                setIdentity(event.target.value);
+                setIdentityCursor(event.target.selectionStart ?? event.target.value.length);
+              }}
+              onClick={(event) => setIdentityCursor(event.currentTarget.selectionStart ?? identity.length)}
+              onKeyUp={(event) => setIdentityCursor(event.currentTarget.selectionStart ?? identity.length)}
+              maxLength={12_000}
+              rows={10}
+              placeholder="例如：我叫小明，是一名大学生。请称呼我为小明；我喜欢轻松、带有剧情感的互动……（支持输入 {{ 触发宏补全）"
+              className="w-full resize-y rounded-2xl border border-pink-100 bg-white/90 p-3 text-xs font-medium leading-6 text-slate-800 outline-none placeholder:text-slate-400 focus:border-pink-400 shadow-xs"
+            />
+            <TavernMacroAutocompletePopover
+              value={identity}
+              cursorPos={identityCursor}
+              onSelect={(nextText, nextCursor) => {
+                setIdentity(nextText.slice(0, 12_000));
+                setIdentityCursor(nextCursor);
+                requestAnimationFrame(() => {
+                  identityTextareaRef.current?.focus();
+                  identityTextareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+                });
+              }}
+            />
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[9px] font-medium text-slate-400">{identity.length}/12000 · 留空则不注入身份设定</span>
+              <span className="text-[9px] font-medium text-slate-400">{identity.length}/12000 · ~{identityTokens} tok · 留空则不注入身份设定</span>
               <div className="flex gap-2">
                 <button type="button" onClick={clearIdentity} className="rounded-xl px-3 py-2 text-[10px] font-bold text-slate-500 hover:bg-slate-100">清空</button>
                 <button type="button" onClick={saveIdentity} className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3.5 py-2 text-[10px] font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-3.5 w-3.5" />保存身份</button>
@@ -302,6 +373,20 @@ export const TavernPlayerPresetsTab: React.FC = () => {
               </div>
             </div>
 
+            {profile.presets.length > 1 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={presetSearch}
+                  onChange={(e) => setPresetSearch(e.target.value)}
+                  placeholder={`搜索人设名称、简介、正文或标签（共 ${profile.presets.length} 条）…`}
+                  aria-label="筛选玩家预设"
+                  className="w-full rounded-xl border border-pink-100 bg-white/90 py-1.5 pl-8 pr-3 text-[11px] text-slate-700 outline-none placeholder:text-slate-400 focus:border-pink-400"
+                />
+              </div>
+            )}
+
             {draft && (
               <div ref={draftRef} className="scroll-mt-3 space-y-3 rounded-2xl border border-pink-200 bg-pink-50/50 p-3 shadow-xs">
                 <div className="flex items-center justify-between">
@@ -315,8 +400,33 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                   <input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} maxLength={300} placeholder="这条预设适合什么场景" className="mt-1 w-full rounded-xl border border-pink-100 bg-white p-2.5 text-xs text-slate-800" />
                 </label>
                 <label className="block text-[10px] font-black text-slate-700">玩家提示词
-                  <textarea value={draft.prompt} onChange={(event) => setDraft({ ...draft, prompt: event.target.value })} maxLength={8_000} rows={7} placeholder="描述这个预设下玩家的身份、称呼、性格、关系或互动偏好。不要要求 AI 代替玩家发言。" className="mt-1 w-full resize-y rounded-xl border border-pink-100 bg-white p-2.5 text-xs leading-6 text-slate-800" />
-                  <span className="mt-1 block text-right text-[9px] font-medium text-slate-400">{draft.prompt.length}/8000</span>
+                  <textarea
+                    ref={draftPromptTextareaRef}
+                    value={draft.prompt}
+                    onChange={(event) => {
+                      setDraft({ ...draft, prompt: event.target.value });
+                      setDraftPromptCursor(event.target.selectionStart ?? event.target.value.length);
+                    }}
+                    onClick={(event) => setDraftPromptCursor(event.currentTarget.selectionStart ?? draft.prompt.length)}
+                    onKeyUp={(event) => setDraftPromptCursor(event.currentTarget.selectionStart ?? draft.prompt.length)}
+                    maxLength={8_000}
+                    rows={7}
+                    placeholder="描述这个预设下玩家的身份、称呼、性格、关系或互动偏好。不要要求 AI 代替玩家发言。（支持输入 {{ 触发宏补全）"
+                    className="mt-1 w-full resize-y rounded-xl border border-pink-100 bg-white p-2.5 text-xs leading-6 text-slate-800"
+                  />
+                  <TavernMacroAutocompletePopover
+                    value={draft.prompt}
+                    cursorPos={draftPromptCursor}
+                    onSelect={(nextText, nextCursor) => {
+                      setDraft((prev) => (prev ? { ...prev, prompt: nextText.slice(0, 8_000) } : prev));
+                      setDraftPromptCursor(nextCursor);
+                      requestAnimationFrame(() => {
+                        draftPromptTextareaRef.current?.focus();
+                        draftPromptTextareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+                      });
+                    }}
+                  />
+                  <span className="mt-1 block text-right text-[9px] font-medium text-slate-400">{draft.prompt.length}/8000 · ~{draftPromptTokens} tok</span>
                 </label>
                 {(() => {
                   const allCards = store.getCards();
@@ -491,7 +601,11 @@ export const TavernPlayerPresetsTab: React.FC = () => {
               </div>
             ) : (
               <div className="space-y-2.5">
-                {profile.presets.map((preset) => (
+                {visiblePresets.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-pink-200 bg-white/60 p-5 text-center text-[10.5px] font-bold text-slate-500">
+                    没有匹配「{presetSearch.trim()}」的玩家预设
+                  </div>
+                ) : visiblePresets.map((preset) => (
                   <article key={preset.id} className={`liquid-card p-3.5 transition-all ${preset.enabled ? 'border-pink-300' : 'opacity-70'}`}>
                     <div className="flex items-start gap-3">
                       <button type="button" role="switch" aria-checked={preset.enabled} onClick={() => togglePreset(preset.id)} className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${preset.enabled ? 'bg-pink-500' : 'bg-slate-300'}`}>
@@ -501,6 +615,9 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <h4 className="truncate text-[11px] font-black text-slate-800">{preset.name}</h4>
+                            <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[8px] font-bold text-slate-500">
+                              ~{estimateTavernTokenCount(preset.prompt)} tok
+                            </span>
                             {preset.boundCardIds && preset.boundCardIds.length > 0 && (
                               <span className="shrink-0 rounded-full border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[8px] font-bold text-violet-700">
                                 绑定 {preset.boundCardIds.length} 角色
@@ -522,6 +639,7 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                         {preset.description && <p className="mt-1 text-[9px] font-medium leading-relaxed text-slate-500">{preset.description}</p>}
                         <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-[10px] font-medium leading-relaxed text-slate-600">{preset.prompt}</p>
                         <div className="mt-2 flex justify-end gap-1">
+                          <button type="button" onClick={() => clonePreset(preset)} disabled={profile.presets.length >= MAX_TAVERN_PLAYER_PRESETS} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-slate-600 hover:bg-indigo-50 hover:text-indigo-600 disabled:opacity-40"><Copy className="h-3 w-3" />克隆</button>
                           <button type="button" onClick={() => {
                             if (draft && draft.id !== preset.id && !closeDraftWithGuard()) return;
                             setDraft({ id: preset.id, name: preset.name, description: preset.description, prompt: preset.prompt, enabled: preset.enabled, boundCardIds: preset.boundCardIds, boundTags: preset.boundTags, boundWorldbookIds: preset.boundWorldbookIds, position: preset.position || 'in_prompt', depth: preset.depth ?? 2, role: preset.role || 'system' });

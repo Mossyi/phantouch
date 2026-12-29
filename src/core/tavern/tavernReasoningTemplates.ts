@@ -6,9 +6,12 @@ export type TavernReasoningPresetId =
   | 'auto'
   | 'think_xml'
   | 'think_xml_compact'
+  | 'thinking_xml'
   | 'thought_xml'
   | 'gemma4'
   | 'openai_harmony'
+  | 'bracket_thought'
+  | 'thinking_process'
   | 'zh_bracket'
   | 'custom';
 
@@ -30,6 +33,7 @@ export interface TavernReasoningTemplateConfig {
 export const BUILTIN_REASONING_TEMPLATES: Record<Exclude<TavernReasoningPresetId, 'auto' | 'custom'>, { label: string; prefix: string; suffix: string; compact?: boolean }> = {
   think_xml: { label: 'DeepSeek / Qwen (<think>)', prefix: '<think>', suffix: '</think>' },
   think_xml_compact: { label: 'Think XML 紧凑无换行 (ST 1.20)', prefix: '<think>', suffix: '</think>', compact: true },
+  thinking_xml: { label: 'Claude (<thinking>)', prefix: '<thinking>', suffix: '</thinking>' },
   thought_xml: { label: 'Gemini / Claude (<thought>)', prefix: '<thought>', suffix: '</thought>' },
   gemma4: { label: 'Gemma 4 (<|channel>thought)', prefix: '<|channel>thought\n', suffix: '<channel|>' },
   openai_harmony: {
@@ -37,6 +41,8 @@ export const BUILTIN_REASONING_TEMPLATES: Record<Exclude<TavernReasoningPresetId
     prefix: '<|start|>assistant<|channel|>analysis<|message|>',
     suffix: '<|start|>assistant<|channel|>final<|message|>',
   },
+  bracket_thought: { label: '方括号 ([Thought])', prefix: '[Thought]', suffix: '[/Thought]' },
+  thinking_process: { label: '纯文本段落 (Thinking Process:)', prefix: 'Thinking Process:\n', suffix: '\n\n' },
   zh_bracket: { label: '中文标签 ([思考])', prefix: '[思考]', suffix: '[/思考]' },
 };
 
@@ -65,9 +71,12 @@ export const normalizeTavernReasoningTemplateConfig = (value: unknown): TavernRe
     raw.presetId === 'auto'
     || raw.presetId === 'think_xml'
     || raw.presetId === 'think_xml_compact'
+    || raw.presetId === 'thinking_xml'
     || raw.presetId === 'thought_xml'
     || raw.presetId === 'gemma4'
     || raw.presetId === 'openai_harmony'
+    || raw.presetId === 'bracket_thought'
+    || raw.presetId === 'thinking_process'
     || raw.presetId === 'zh_bracket'
     || raw.presetId === 'custom'
   ) ? raw.presetId : 'auto';

@@ -4480,7 +4480,7 @@ test('五轮深度排障 第 4 轮回归：Regex/STscript/QuickReplies/Sandbox �
   const dollarRes = rx.applyStRegexScripts('5', [
     rx.normalizeStRegexScript({ findRegex: '/(\\d+)/', replaceString: '$&|$10|$0|$99|{{getvar::price}}', placement: [2] }),
   ], { placement: 'ai_output', mode: 'display', macroContext: { variables: { price: '$10 {{match}}' } } });
-  assert.equal(dollarRes, '5|50|$0|$99|$10 {{match}}');
+  assert.equal(dollarRes, '5|50|5|$99|$10 {{match}}');
 
   // 2. STscript：\| 转义与英文缩写撇号、/if in/nin/空操作数、prototype 防崩溃、/times {: :} 与 0、/mul 尾逗号、/flushinjects
   assert.deepEqual(slash.splitStScriptPipeline("/echo A \\| B | /send I'm ready | /trigger"), ['/echo A | B', "/send I'm ready", '/trigger']);

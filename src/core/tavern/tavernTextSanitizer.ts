@@ -883,6 +883,7 @@ export type TavernReasoningTemplateId =
   | 'openai_harmony'
   | 'bracket_thought'
   | 'thinking_process'
+  | 'zh_bracket'
   | 'custom';
 
 export interface TavernReasoningTemplate {
@@ -902,6 +903,7 @@ export const TAVERN_REASONING_TEMPLATES: TavernReasoningTemplate[] = [
   { id: 'openai_harmony', label: 'OpenAI Harmony (<|channel|>analysis → final)', prefix: '<|channel|>analysis<|message|>', suffix: '<|end|><|start|>assistant<|channel|>final<|message|>' },
   { id: 'bracket_thought', label: '方括号 ([Thought]...[/Thought])', prefix: '[Thought]', suffix: '[/Thought]' },
   { id: 'thinking_process', label: '纯文本段落 (Thinking Process: ...)', prefix: 'Thinking Process:', suffix: '\n\n' },
+  { id: 'zh_bracket', label: '中文标签 ([思考]...[/思考])', prefix: '[思考]', suffix: '[/思考]' },
   { id: 'custom', label: '自定义起止分隔符', prefix: '', suffix: '' },
 ];
 

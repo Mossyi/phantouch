@@ -1,17 +1,10 @@
 // Wave 64 (Split 4.4b): Reference, macro, slash browser & token counter modals extracted from TavernChatToolsModals.tsx
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Calculator,
-  Check,
-  Clock,
-  Copy,
-  History,
-  Play,
-  Sparkles,
   X,
 } from 'lucide-react';
-import { useOverlayBack } from './useOverlayBack';
 import { TavernAvatar } from './TavernAvatar';
 import {
   TAVERN_SLASH_COMMAND_CATALOG,

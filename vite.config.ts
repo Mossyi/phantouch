@@ -29,10 +29,10 @@ export default defineConfig({
           if (id.includes('/src/core/ai/')) return 'ai-client';
           if (id.endsWith('/src/store/useAppStore.ts')) return 'app-store';
           if (id.endsWith('/src/core/tavern/immersiveTemplateGeneration.ts')) return undefined;
-          if (id.includes('/src/components/tavern/TavernMessageItem.tsx') || id.includes('/src/components/tavern/ImmersiveStoryCard.tsx')) {
+          if (id.includes('/src/components/tavern/TavernMessageItem.tsx')) {
             return 'tavern-message-item';
           }
-          if (/\/src\/components\/tavern\/(TavernGroupQueueBar|TavernQuickReplyBar|tavernChatCommandCatalog|TavernStreamingDisplayBar|ShockActionToast|TavernVirtualizedMessageList|TavernMessageContent|TavernAudioPlayer|TavernSandboxFrame|TavernAvatar|useSceneAudio|tavernMessageDisplay|tavernMessageGestures)\.(?:ts|tsx)$/.test(id)) {
+          if (/\/src\/components\/tavern\/(TavernGroupQueueBar|TavernQuickReplyBar|tavernChatCommandCatalog|TavernStreamingDisplayBar|ShockActionToast|TavernVirtualizedMessageList|TavernMessageContent|TavernAvatar|useSceneAudio|tavernMessageDisplay|tavernMessageGestures)\.(?:ts|tsx)$/.test(id)) {
             return 'tavern-chat-widgets';
           }
           if (/\/src\/components\/tavern\/hooks\/(useTavernBatchSelection|useTavernDryRun|useTavernGuidedDirector|useTavernMemoryBooks|useTavernTts)\.ts$/.test(id)) {

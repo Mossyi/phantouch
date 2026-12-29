@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BountyQuestEngine, BountyProfile, BountyQuest } from '../../core/tavern/bountyQuestEngine';
 import { HapticEngine } from '../../core/haptics/hapticEngine';
-import { Award, CheckCircle2, Flame, LockKeyhole, ScrollText, Sparkles, Target, Trophy, Zap } from 'lucide-react';
+import { Award, CheckCircle2, LockKeyhole, Sparkles, Trophy } from 'lucide-react';
 
 export const TavernQuestsTab: React.FC = () => {
   const engine = BountyQuestEngine.getInstance();

@@ -129,12 +129,17 @@ provider.quantizations
   assert.equal(merged.generationConfig.thinkingConfig.thinkingLevel, 'high');
   assert.equal(({}).polluted, undefined);
 
-  // OpenRouter reasoning with effort + thinkingBudget max_tokens
-  const orBody = llm.buildAdvancedOpenAiSamplerBody(
+  // Wave 74: OpenRouter reasoning.effort 与 reasoning.max_tokens 互斥，避免触发 HTTP 400
+  const orEffortBody = llm.buildAdvancedOpenAiSamplerBody(
+    llm.normalizeLlmGenerationOptions({ reasoningEffort: 'xhigh' }),
+    'https://openrouter.ai/api/v1/chat/completions',
+  );
+  assert.deepEqual(orEffortBody.reasoning, { effort: 'xhigh' });
+  const orBudgetBody = llm.buildAdvancedOpenAiSamplerBody(
     llm.normalizeLlmGenerationOptions({ reasoningEffort: 'xhigh', thinkingBudget: 4096 }),
     'https://openrouter.ai/api/v1/chat/completions',
   );
-  assert.deepEqual(orBody.reasoning, { effort: 'xhigh', max_tokens: 4096 });
+  assert.deepEqual(orBudgetBody.reasoning, { max_tokens: 4096 });
 
   // OpenAI official prompt_cache_retention: 24h
   const oaiBody = llm.buildAdvancedOpenAiSamplerBody(

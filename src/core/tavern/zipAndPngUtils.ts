@@ -609,6 +609,15 @@ export const extractWebpCardPayload = (input: ArrayBuffer | Uint8Array): string 
       ];
       for (const m of tagMatches) {
         const inner = (m[1] || '')
+          .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+          .replace(/&#x([0-9a-fA-F]{1,6});/g, (raw, hex) => {
+            const cp = parseInt(hex, 16);
+            return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : raw;
+          })
+          .replace(/&#(\d{1,7});/g, (raw, dec) => {
+            const cp = parseInt(dec, 10);
+            return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : raw;
+          })
           .replace(/&quot;/g, '"')
           .replace(/&apos;/g, "'")
           .replace(/&lt;/g, '<')

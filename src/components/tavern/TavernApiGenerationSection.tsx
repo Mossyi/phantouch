@@ -1,10 +1,8 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
-import { DelimitedListInput, DelimitedListTextarea } from './DelimitedListInput';
 import type { TavernStore } from '../../core/tavern/tavernData';
 import type { TavernModelConfig } from '../../core/tavern/tavernTypes';
 import {
-  DEFAULT_AUTO_SWIPE_BLACKLIST,
   TAVERN_GENERATION_PRESETS,
   TAVERN_PROMPT_SECTION_IDS,
   TAVERN_PROMPT_SECTION_LABELS,
@@ -12,10 +10,6 @@ import {
   type TavernGenerationPresetId,
   type TavernPromptSectionId,
 } from '../../core/tavern/tavernGeneration';
-import {
-  DEFAULT_TAVERN_QUALITY_GUARD,
-  normalizeTavernQualityGuard,
-} from '../../core/tavern/tavernQualityGuard';
 import {
   TAVERN_REPLY_LENGTH_META,
   type TavernReplyLengthTarget,

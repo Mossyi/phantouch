@@ -625,7 +625,7 @@ export const applyStRegexScripts = (
           /\{\{match\}\}|\$<([^>]+)>|\$(\d{1,2})|\$&|\$\$/gi,
           (token, namedKey?: string, numStr?: string) => {
             if (token === '$$') return '$';
-            if (token === '$&' || token.toLowerCase() === '{{match}}') return shieldCapturedBraces(trimmedMatch);
+            if (token === '$&' || token === '$0' || token.toLowerCase() === '{{match}}') return shieldCapturedBraces(trimmedMatch);
             if (namedKey !== undefined) {
               if (!hasNamedGroups) return token;
               const val = namedGroups && Object.prototype.hasOwnProperty.call(namedGroups, namedKey)
@@ -638,6 +638,7 @@ export const applyStRegexScripts = (
               if (idx >= 1 && idx <= groups.length) return shieldCapturedBraces(groups[idx - 1]);
               if (numStr.length === 2) {
                 const first = Number(numStr[0]);
+                if (first === 0) return `${shieldCapturedBraces(trimmedMatch)}${numStr[1]}`;
                 if (first >= 1 && first <= groups.length) {
                   return `${shieldCapturedBraces(groups[first - 1])}${numStr[1]}`;
                 }
