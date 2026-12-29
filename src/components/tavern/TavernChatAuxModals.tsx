@@ -199,7 +199,18 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
           </div>
 
           <div className="space-y-1">
-            <div className="text-[10.5px] font-black text-slate-700">群聊公共场景与背景（Group Scenario）</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10.5px] font-black text-slate-700">群聊公共场景与背景（Group Scenario）</div>
+              <label className="flex items-center gap-1 text-[9.5px] font-bold text-pink-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.scenarioOverride === true}
+                  onChange={(e) => onChange({ ...settings, scenarioOverride: e.target.checked || undefined })}
+                  className="h-3 w-3 rounded accent-pink-500"
+                />
+                覆写单卡场景
+              </label>
+            </div>
             <textarea
               rows={2}
               value={settings.groupScenario || ''}
@@ -217,6 +228,16 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
               className="h-3.5 w-3.5 rounded accent-pink-500"
             />
             允许同一角色连续发言（allow_self_responses）
+          </label>
+
+          <label className="flex items-center gap-2 text-[10.5px] font-bold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.favOnly === true}
+              onChange={(e) => onChange({ ...settings, favOnly: e.target.checked || undefined })}
+              className="h-3.5 w-3.5 rounded accent-pink-500"
+            />
+            仅置顶/星标角色参与自动发言（ST fav_only）
           </label>
 
           <label className="flex items-center gap-2 text-[10.5px] font-bold text-slate-700 cursor-pointer">

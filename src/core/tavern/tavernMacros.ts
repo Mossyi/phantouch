@@ -1619,13 +1619,84 @@ export const expandTavernMacros = (
         const rolled = evaluateTavernDiceRoll(expr);
         return rolled ? String(rolled.total) : full;
       });
-      out = out.replace(/\{\{reverse(?:::|:)([^{}]{1,500})\}\}/gi, (_m, rawStr: string) => [...rawStr].reverse().join(''));
-      out = out.replace(/\{\{upper(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => rawStr.toUpperCase());
-      out = out.replace(/\{\{lower(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => rawStr.toLowerCase());
-      out = out.replace(/\{\{trim(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => rawStr.trim());
-      out = out.replace(/\{\{replace::([^{}]{1,2000})::([^{}]{1,200})::([^{}]{0,500})\}\}/gi, (_m, srcStr: string, findStr: string, repStr: string) => (
-        findStr ? srcStr.split(findStr).join(repStr) : srcStr
+      const transformShielded = (raw: string, fn: (plain: string) => string): string => {
+        const plain = restoreUntrustedChatText(raw);
+        const transformed = fn(plain);
+        return transformed.includes('{{') ? stashUntrustedChatText(transformed) : transformed;
+      };
+      const formatNumResult = (n: number): string => (
+        Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : String(Math.round(n * 10000) / 10000)) : '0'
+      );
+      out = out.replace(/\{\{reverse(?:::|:)([^{}]{1,500})\}\}/gi, (_m, rawStr: string) => (
+        transformShielded(rawStr, (plain) => [...plain].reverse().join(''))
       ));
+      out = out.replace(/\{\{upper(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => (
+        transformShielded(rawStr, (plain) => plain.toUpperCase())
+      ));
+      out = out.replace(/\{\{lower(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => (
+        transformShielded(rawStr, (plain) => plain.toLowerCase())
+      ));
+      out = out.replace(/\{\{trim(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => (
+        transformShielded(rawStr, (plain) => plain.trim())
+      ));
+      out = out.replace(/\{\{replace::([^{}]{1,2000})::([^{}]{1,200})::([^{}]{0,500})\}\}/gi, (_m, srcStr: string, findStr: string, repStr: string) => {
+        const plainFind = restoreUntrustedChatText(findStr);
+        const plainRep = restoreUntrustedChatText(repStr);
+        return transformShielded(srcStr, (plain) => (plainFind ? plain.split(plainFind).join(plainRep) : plain));
+      });
+      out = out.replace(/\{\{(?:len|length)(?:::|:)([^{}]{0,4000})\}\}/gi, (_m, rawStr: string) => (
+        String([...restoreUntrustedChatText(rawStr)].length)
+      ));
+      out = out.replace(/\{\{slice::([^{}]{0,4000}?)::(-?\d+)(?:::(-?\d+))?\}\}/gi, (_m, srcStr: string, startStr: string, endStr?: string) => (
+        transformShielded(srcStr, (plain) => {
+          const chars = [...plain];
+          const s = Number(startStr);
+          const e = endStr !== undefined ? Number(endStr) : undefined;
+          return chars.slice(s, e).join('');
+        })
+      ));
+      out = out.replace(/\{\{split::([^{}]{0,4000}?)(?:::([^{}]{0,60}))?\}\}/gi, (_m, srcStr: string, sepRaw?: string) => (
+        transformShielded(srcStr, (plain) => {
+          const sep = sepRaw !== undefined ? restoreUntrustedChatText(sepRaw) : ',';
+          const parts = sep === '' ? [...plain] : plain.split(sep).map((s) => s.trim());
+          return JSON.stringify(parts);
+        })
+      ));
+      out = out.replace(/\{\{join::([^{}]{0,4000}?)(?:::([^{}]{0,60}))?\}\}/gi, (_m, srcStr: string, sepRaw?: string) => (
+        transformShielded(srcStr, (plain) => {
+          const sep = sepRaw !== undefined ? restoreUntrustedChatText(sepRaw) : ', ';
+          try {
+            const parsed = JSON.parse(plain);
+            if (Array.isArray(parsed)) return parsed.map((x) => (x == null ? '' : String(x))).join(sep);
+          } catch {}
+          return plain.split(',').map((s) => s.trim()).filter(Boolean).join(sep);
+        })
+      ));
+      out = out.replace(/\{\{calc(?:::|:)([^{}]{1,300})\}\}/gi, (_m, expr: string) => (
+        evaluateSafeCbsExpression(restoreUntrustedChatText(expr))
+      ));
+      out = out.replace(/\{\{(add|sub|mul|div|min|max)::([^{}]{1,300})\}\}/gi, (_m, opRaw: string, argsRaw: string) => {
+        const op = opRaw.toLowerCase();
+        const nums = restoreUntrustedChatText(argsRaw)
+          .split('::')
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isFinite(n));
+        if (nums.length === 0) return '0';
+        if (op === 'add') return formatNumResult(nums.reduce((a, b) => a + b, 0));
+        if (op === 'sub') return formatNumResult(nums.slice(1).reduce((a, b) => a - b, nums[0]));
+        if (op === 'mul') return formatNumResult(nums.reduce((a, b) => a * b, 1));
+        if (op === 'div') return formatNumResult(nums.slice(1).reduce((a, b) => (b === 0 ? 0 : a / b), nums[0]));
+        if (op === 'min') return formatNumResult(Math.min(...nums));
+        return formatNumResult(Math.max(...nums));
+      });
+      out = out.replace(/\{\{(round|floor|ceil)(?:::|:)([^{}]{1,80})\}\}/gi, (_m, opRaw: string, numRaw: string) => {
+        const n = Number(restoreUntrustedChatText(numRaw).trim());
+        if (!Number.isFinite(n)) return '0';
+        const op = opRaw.toLowerCase();
+        if (op === 'floor') return String(Math.floor(n));
+        if (op === 'ceil') return String(Math.ceil(n));
+        return String(Math.round(n));
+      });
       if (out === prevUtil || !out.includes('{{')) break;
     }
     return out;

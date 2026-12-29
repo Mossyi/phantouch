@@ -285,11 +285,11 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
             <input
               type="range"
               min={3}
-              max={30}
+              max={60}
               step={1}
               value={groupChatSettings.autoModeDelaySec ?? 6}
               onChange={(e) => {
-                const delay = Math.min(30, Math.max(3, Number(e.target.value) || 6));
+                const delay = Math.min(60, Math.max(3, Number(e.target.value) || 6));
                 const saved = saveTavernGroupChatSettings(activeCard.id, { ...groupChatSettings, autoModeDelaySec: delay });
                 setGroupChatSettings(saved);
               }}
@@ -306,6 +306,18 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
                 className="h-3 w-3 rounded accent-indigo-600"
               />
               允许同一成员连续回应自己 (allow_self_responses)
+            </label>
+            <label className="flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={groupChatSettings.favOnly === true}
+                onChange={(e) => {
+                  const saved = saveTavernGroupChatSettings(activeCard.id, { ...groupChatSettings, favOnly: e.target.checked || undefined });
+                  setGroupChatSettings(saved);
+                }}
+                className="h-3 w-3 rounded accent-indigo-600"
+              />
+              仅置顶/星标角色参与自动接话 (ST fav_only)
             </label>
             <div className="space-y-1 border-t border-indigo-200/60 pt-1.5">
               <div className="flex items-center justify-between gap-2">

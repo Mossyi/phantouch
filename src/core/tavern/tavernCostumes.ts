@@ -1,5 +1,5 @@
 // Wave 57: zipAndPngUtils (18.2 KB) 仅在导入 ZIP 立绘包时动态加载，避免拉入 tavern-foundation 首开主块
-import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { readLargeTavernValue, TAVERN_LARGE_STORAGE_HYDRATED_EVENT, writeLargeTavernValue } from './tavernLargeStorage';
 import type { TavernCharacterCard, TavernEmotionKey } from './tavernTypes';
 
 export const TAVERN_COSTUMES_STORAGE_KEY = 'ycy_tavern_costumes_v1';
@@ -264,10 +264,37 @@ export const normalizeCostumeStoreMap = (raw: unknown): TavernCostumeStoreMap =>
   return out;
 };
 
+let cachedCostumeRaw: string | null | undefined = undefined;
+let cachedCostumeMap: TavernCostumeStoreMap | null = null;
+let costumeCacheListenerAttached = false;
+
+const invalidateCostumeCache = () => {
+  cachedCostumeRaw = undefined;
+  cachedCostumeMap = null;
+};
+
+const ensureCostumeCacheListeners = () => {
+  if (costumeCacheListenerAttached || typeof window === 'undefined') return;
+  costumeCacheListenerAttached = true;
+  window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, invalidateCostumeCache);
+  window.addEventListener('storage', (e) => {
+    if (!e.key || e.key === TAVERN_COSTUMES_STORAGE_KEY || e.key.startsWith(`${TAVERN_COSTUMES_STORAGE_KEY}__`)) {
+      invalidateCostumeCache();
+    }
+  });
+};
+
 export const loadTavernCostumeStore = (): TavernCostumeStoreMap => {
+  ensureCostumeCacheListeners();
   try {
     const raw = readLargeTavernValue(TAVERN_COSTUMES_STORAGE_KEY);
-    return raw ? normalizeCostumeStoreMap(JSON.parse(raw)) : {};
+    if (cachedCostumeMap !== null && raw === cachedCostumeRaw) {
+      return cachedCostumeMap;
+    }
+    const parsed = raw ? normalizeCostumeStoreMap(JSON.parse(raw)) : {};
+    cachedCostumeRaw = raw;
+    cachedCostumeMap = parsed;
+    return parsed;
   } catch {
     return {};
   }
@@ -275,9 +302,12 @@ export const loadTavernCostumeStore = (): TavernCostumeStoreMap => {
 
 export const saveTavernCostumeStore = (map: TavernCostumeStoreMap): boolean => {
   const normalized = normalizeCostumeStoreMap(map);
-  const res = writeLargeTavernValue(TAVERN_COSTUMES_STORAGE_KEY, JSON.stringify(normalized));
+  const serialized = JSON.stringify(normalized);
+  const res = writeLargeTavernValue(TAVERN_COSTUMES_STORAGE_KEY, serialized);
   const ok = res.persisted || res.offloadedToIdb;
   if (ok) {
+    cachedCostumeRaw = readLargeTavernValue(TAVERN_COSTUMES_STORAGE_KEY);
+    cachedCostumeMap = normalized;
     if (typeof window !== 'undefined') {
       try {
         window.dispatchEvent(new CustomEvent(TAVERN_COSTUMES_CHANGED_EVENT, { detail: normalized }));

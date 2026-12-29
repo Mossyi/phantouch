@@ -193,7 +193,13 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/setvar', insertText: '/setvar ', description: '设置当前会话变量（/setvar key value）' },
   { kind: 'command', token: '/getvar', insertText: '/getvar ', description: '读取当前会话变量' },
   { kind: 'command', token: '/addvar', insertText: '/addvar ', description: '对变量做数值增减（/addvar hp -10）' },
-  { kind: 'command', token: '/setglobalvar', insertText: '/setglobalvar ', description: '设置跨角色全局变量' },
+  { kind: 'command', token: '/subvar', insertText: '/subvar ', description: '对变量做数值减法（/subvar hp 5）' },
+  { kind: 'command', token: '/mulvar', insertText: '/mulvar ', description: '对变量做数值乘法（/mulvar score 2）' },
+  { kind: 'command', token: '/divvar', insertText: '/divvar ', description: '对变量做数值除法（/divvar total 2）' },
+  { kind: 'command', token: '/setglobalvar', insertText: '/setglobalvar ', description: '设置跨角色全局变量（支持 index= 嵌套索引）' },
+  { kind: 'command', token: '/delglobalvar', insertText: '/delglobalvar ', description: '删除指定跨角色全局变量' },
+  { kind: 'command', token: '/max-tokens', insertText: '/max-tokens 3000', description: 'ST 1.18+ 查看或调整最大输出 Token' },
+  { kind: 'command', token: '/rename', insertText: '/rename ', description: 'ST 别名：重命名当前活跃会话标题' },
   { kind: 'command', token: '/inject', insertText: '/inject id=rule depth=1 ', description: '临时注入系统指令（支持 ephemeral=true）' },
   { kind: 'command', token: '/flushinject', insertText: '/flushinject', description: '清除所有 /inject 临时注入' },
   { kind: 'command', token: '/sys', insertText: '/sys ', description: '插入系统旁白注记（不触发回复）' },
@@ -401,6 +407,11 @@ export const MACRO_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'macro', token: '{{chatStartTime}}', insertText: '{{chatStartTime}}', description: 'ST Macros 2.0 当前对话开始时间' },
   { kind: 'macro', token: '{{lastMessageDate}}', insertText: '{{lastMessageDate}}', description: 'ST Macros 2.0 最近一条消息日期' },
   { kind: 'macro', token: '{{lastMessageTime}}', insertText: '{{lastMessageTime}}', description: 'ST Macros 2.0 最近一条消息时间' },
+  { kind: 'macro', token: '{{calc::}}', insertText: '{{calc::(10 + 5) * 2}}', description: 'Macros 2.0 安全四则数学计算' },
+  { kind: 'macro', token: '{{len::}}', insertText: '{{len::{{lastMessage}}}}', description: 'Macros 2.0 计算字符串字符数' },
+  { kind: 'macro', token: '{{slice::}}', insertText: '{{slice::文本::0::10}}', description: 'Macros 2.0 按起止下标截取子串' },
+  { kind: 'macro', token: '{{split::}}', insertText: '{{split::a,b,c::,}}', description: 'Macros 2.0 按分隔符拆分为 JSON 数组' },
+  { kind: 'macro', token: '{{join::}}', insertText: '{{join::["a","b"]::、}}', description: 'Macros 2.0 将 JSON 数组拼接为文本' },
 ];
 
 export interface TavernAutocompleteContextOptions {

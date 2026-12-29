@@ -7,27 +7,11 @@ import { useVisibleViewport } from '../useVisibleViewport';
 import { getAnchoredMenuLayout } from '../../core/platform/viewportLayout';
 import { backStack } from '../../core/platform/overlayBack';
 import { getTavernDisplayRows } from './tavernMessageDisplay';
-import { exportBookmarksAsMarkdown, highlightMessage, loadMessageBookmarks, replaceTextInTavernMessages, toggleMessageBookmark } from '../../core/tavern/messageFinder';
+import { exportBookmarksAsMarkdown, loadMessageBookmarks, replaceTextInTavernMessages, toggleMessageBookmark } from '../../core/tavern/messageFinder';
 const MessageFinderPanel = React.lazy(() =>
   import('./MessageFinderPanel').then((m) => ({ default: m.MessageFinderPanel })),
 );
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
-import { Share } from '@capacitor/share';
-import {
-  MAX_TAVERN_CHAT_ARCHIVES,
-  TAVERN_CARDS_CHANGED_EVENT,
-  TavernChatArchive,
-  type TavernChatArchiveWriteFailure,
-  TavernStore,
-  TavernStoredMessage,
-  loadChatWorldbookIds,
-  saveChatWorldbookIds,
-  normalizeTavernMessages,
-  tavernMessagesFitStorage,
-  normalizeSceneWallpaper,
-  normalizeAvatar,
-} from '../../core/tavern/tavernData';
+import { MAX_TAVERN_CHAT_ARCHIVES, TAVERN_CARDS_CHANGED_EVENT, TavernChatArchive, type TavernChatArchiveWriteFailure, TavernStore, TavernStoredMessage, loadChatWorldbookIds, normalizeTavernMessages, tavernMessagesFitStorage, normalizeSceneWallpaper } from '../../core/tavern/tavernData';
 import {
   budgetMesExampleBlocks,
   buildEnchantedSystemPrompt,
@@ -77,7 +61,6 @@ const createRafStreamForwarder = (
   };
 };
 import { expandTavernMacros, type TavernMacroContext } from '../../core/tavern/tavernMacros';
-import { TavernMessageContent } from './TavernMessageContent';
 import { TavernAvatar } from './TavernAvatar';
 import { TavernMessageItem, TavernStreamingBubble, isTavernErrorMessage } from './TavernMessageItem';
 import { DEFAULT_IMMERSIVE_TEMPLATE, getImmersiveTemplate, immersiveTemplateColors, type ImmersiveTemplate, type ImmersiveTemplateId } from '../../core/tavern/immersiveTemplates';
@@ -87,45 +70,19 @@ const ImmersiveGroupSettingsPanel = lazy(() => import('./ImmersiveGroupSettingsP
 const TavernStoryHub = lazy(() => import('./TavernStoryHub').then((m) => ({ default: m.TavernStoryHub })));
 import { useSceneAudio } from './useSceneAudio';
 import { newStoryId, normalizeStoryPlayState, type StoryPlayState } from '../../core/tavern/storyInteractions';
-import { Settings2, BarChart3, CheckSquare, StickyNote, Languages } from 'lucide-react';
+import { Settings2 } from 'lucide-react';
 import { immersiveBodyText, immersiveHistoryText, rescueImmersiveReply, splitImmersiveReply, transformImmersiveBody } from '../../core/tavern/immersiveEnvelope';
-import {
-  buildImmersiveGroupMemberAiPrompt,
-  createImmersiveGroupMember,
-  defaultImmersiveGroupSettings,
-  loadImmersiveGroupSettings,
-  loadImmersiveGroupSettingsAsync,
-  parseAiGeneratedGroupMember,
-  saveImmersiveGroupSettings,
-  saveImmersiveGroupSettingsAsync,
-  type ImmersiveGroupSettings,
-} from '../../core/tavern/immersiveGroupSettings';
+import { buildImmersiveGroupMemberAiPrompt, createImmersiveGroupMember, defaultImmersiveGroupSettings, loadImmersiveGroupSettings, loadImmersiveGroupSettingsAsync, parseAiGeneratedGroupMember, saveImmersiveGroupSettingsAsync, type ImmersiveGroupSettings } from '../../core/tavern/immersiveGroupSettings';
 import {
   HardwareLorebookEngine,
   parseLorebookAiActionDecisions,
   selectHardwareLorebookActions,
 } from '../../core/tavern/hardwareLorebook';
 import { LorebookEntry, TavernCharacterCard, TavernEmotionKey, TavernModelConfig, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
-import {
-  buildLlmEmotionClassifyPrompt,
-  CANONICAL_TAVERN_EMOTIONS,
-  CANONICAL_TAVERN_EMOTION_MAP,
-  deduceTavernEmotion,
-  parseLlmEmotionLabel,
-  resolveActiveCardSprite,
-  resolveCardSpriteWithVariants,
-} from '../../core/tavern/tavernEmotions';
+import { buildLlmEmotionClassifyPrompt, CANONICAL_TAVERN_EMOTION_MAP, deduceTavernEmotion, parseLlmEmotionLabel, resolveCardSpriteWithVariants } from '../../core/tavern/tavernEmotions';
 import { playTavernTextBlip, unlockTavernBlipAudio } from '../../core/tavern/tavernTextBlip';
-import {
-  composeImaginePrompt,
-  detectNaturalImagineIntent,
-  loadTavernImageStyleSettings,
-  parseImagineSlashArg,
-  resolveActiveTavernImageStyle,
-  type TavernImagineMode,
-} from '../../core/tavern/tavernImageModes';
+import { composeImaginePrompt, detectNaturalImagineIntent, loadTavernImageStyleSettings, resolveActiveTavernImageStyle, type TavernImagineMode } from '../../core/tavern/tavernImageModes';
 import { LLMClient, describeEarlyStopWarning } from '../../core/ai/llmClient';
-import { isVolcengineArkPlanApiBaseUrl } from '../../core/apiBaseUrl';
 import { TTSManager } from '../../core/voice/ttsManager';
 import { buildSttOptions, describeSttEngine, STTManager } from '../../core/voice/sttManager';
 import type { CallTurnHooks, VoiceCallDeps } from '../../core/voice/voiceCallSession';
@@ -136,15 +93,7 @@ import type { DrillSummary } from '../../core/discipline/obedienceDrill';
 const DRILL_DIFFICULTY_NAMES = { beginner: '入门', intermediate: '进阶', strict: '严格' } as const;
 import { DeviceManager } from '../../core/deviceManager';
 import { resolveEnabledEmsCeiling } from '../../core/safetyLimits';
-import {
-  prepareTavernSpeechParagraphs,
-  prepareTavernSpeechText,
-  resolveVoiceConfigByVoiceId,
-  splitTavernSpeechDualVoiceSegments,
-  resolveTavernNarrationVoiceConfig,
-  resolveTavernVoiceConfig,
-  shouldAutoPlayTavernVoice,
-} from '../../core/tavern/tavernVoice';
+import { prepareTavernSpeechParagraphs, prepareTavernSpeechText, resolveVoiceConfigByVoiceId, splitTavernSpeechDualVoiceSegments, resolveTavernVoiceConfig } from '../../core/tavern/tavernVoice';
 // Wave 57: tavernMacroDiagnostics / tavernCacheAudit / tavernDiagnostics / tavernCardRevisions / tavernAlternateDescriptions / tavernRecentChats 按需动态加载
 import { useAppStore } from '../../store/useAppStore';
 // Wave 55: 延迟加载悬赏与轻量读取共享日记，避免酒馆聊天入口静态带入 tavern-rpg-legacy
@@ -191,26 +140,10 @@ const DZMMApiClient = {
     return mod.DZMMApiClient.chatWithCard(...args);
   },
 };
-import { applyTavernQuickCommand, TAVERN_QUICK_COMMANDS, TavernQuickCommandId } from '../../core/tavern/tavernChatActions';
-import {
-  sanitizeTavernVisibleContent,
-  stripThinkingArtifacts,
-  extractReasoningFromHistoryMessages,
-  extractThinkingArtifacts,
-  formatReasoningForPrompt,
-  isSentenceTruncated,
-  trimToEndSentence,
-  buildContinuationInstruction,
-  mergeContinuationContent,
-  deduplicateRepetitiveText,
-  trimTavernReplyEcho,
-} from '../../core/tavern/tavernTextSanitizer';
+import { applyTavernQuickCommand, TavernQuickCommandId } from '../../core/tavern/tavernChatActions';
+import { sanitizeTavernVisibleContent, stripThinkingArtifacts, extractReasoningFromHistoryMessages, extractThinkingArtifacts, isSentenceTruncated, trimToEndSentence, buildContinuationInstruction, mergeContinuationContent, trimTavernReplyEcho } from '../../core/tavern/tavernTextSanitizer';
 // Wave 55: 生图客户端与生图提示词提炼改为按需动态加载（首屏聊天零静态依赖 tavern-image-gen）
-import {
-  buildTavernSuggestionPrompt,
-  createFallbackTavernReplySuggestions,
-  parseTavernReplySuggestions,
-} from '../../core/tavern/tavernReplySuggestions';
+// Wave 73: tavernReplySuggestions 按需在点击回复建议时动态加载，减轻 TavernView 静态体积
 import {
   buildTavernPlayerPromptContext,
   getChatLockedPersonaId,
@@ -218,15 +151,7 @@ import {
   resolveTavernPlayerPromptInjections,
   setChatLockedPersonaId,
 } from '../../core/tavern/tavernPlayerPresets';
-import {
-  analyzeTavernTokenBreakdown,
-  getItemizedPromptSnapshot,
-  resolveTavernDebugSystemPrompt,
-  sanitizeTavernDebugPrompt,
-  saveItemizedPromptSnapshot,
-  TAVERN_DEBUG_IMMUTABLE_BOUNDARY,
-  TAVERN_DEBUG_PROMPT_MAX_LENGTH,
-} from '../../core/tavern/tavernPromptDebug';
+import { resolveTavernDebugSystemPrompt, sanitizeTavernDebugPrompt, saveItemizedPromptSnapshot, TAVERN_DEBUG_IMMUTABLE_BOUNDARY } from '../../core/tavern/tavernPromptDebug';
 // Wave 56: tavernToolCalling (tavern-sync-ext) 按需在启用工具调用时动态加载
 import {
   applyReasoningBackInjectionToMessages,
@@ -244,16 +169,7 @@ import {
   computeGroupSpeakerQueuePreview,
   TavernGroupQueueBar,
 } from './TavernGroupQueueBar';
-import {
-  TavernFloorJumpPopover,
-  TavernHardwareDiagPortal,
-  TavernQuickReplyBar,
-  TavernSlashAutocompletePopover,
-  TavernTextAttachmentChips,
-  TavernTtsProgressBar,
-  TavernWorldbookHitsDropdown,
-} from './TavernQuickReplyBar';
-import { buildTavernCommandPaletteActions, computeTavernGalleryDeletionPlan } from './tavernChatCommandCatalog';
+import { TavernFloorJumpPopover, TavernQuickReplyBar, TavernSlashAutocompletePopover, TavernTextAttachmentChips, TavernTtsProgressBar, TavernWorldbookHitsDropdown } from './TavernQuickReplyBar';
 import {
   buildWallpaperFilterCss,
   buildWallpaperVignetteBackground,
@@ -295,53 +211,8 @@ import {
   mergeMessageWithPrevious,
   splitMessageByParagraphs,
 } from '../../core/tavern/tavernMessageSplitMerge';
-import {
-  applyHideSummarizedMessages,
-  applyTavernMemorySummary,
-  buildTavernMemoryContext,
-  buildTavernMemorySummaryRequest,
-  computeSummarizedHidePlan,
-  createEpisodicChunk,
-  estimateTavernTokenCount,
-  normalizeTavernMemoryState,
-  resolveCardGenerationConfig,
-  restoreHiddenSummarizedMessages,
-  rollbackTavernMemorySummary,
-  shouldAutoSummarizeTavernMemory,
-  isTavernModelHistoryMessage,
-  isTavernGenerationNotice,
-  getLatestTavernContinuableAssistant,
-  TAVERN_MEMORY_PINNED_MAX_LENGTH,
-  TAVERN_MEMORY_SUMMARY_MAX_LENGTH,
-  TAVERN_MEMORY_SUMMARY_PRESETS,
-  TavernMemoryState,
-} from '../../core/tavern/tavernMemory';
-import {
-  acceptMemorySummaryWrite,
-  adoptUnplacedSummary,
-  mergeImportedBranchLibrary,
-  archiveBranchSnapshot,
-  forkBranchSession,
-  loadBranchLibrary,
-  loadBranchLibraryAsync,
-  readPersistedTavernActiveBranchId,
-  normalizeBranchLibrary,
-  memorySourceFingerprint,
-  projectBranchMemory,
-  recallTavernHistory,
-  reconcileBranchLibrary,
-  replaceActiveBranchMemory,
-  restoreBranchSnapshot,
-  saveBranchLibrary,
-  saveBranchLibraryAsync,
-  setActiveSessionImmersive,
-  setActiveSessionVariables,
-  setActiveStoryPlay,
-  startFreshBranchSession,
-  activeBranchSession,
-  setActiveImmersiveTemplate,
-  type TavernBranchLibrary,
-} from '../../core/tavern/tavernBranchMemory';
+import { applyHideSummarizedMessages, applyTavernMemorySummary, buildTavernMemoryContext, buildTavernMemorySummaryRequest, computeSummarizedHidePlan, estimateTavernTokenCount, normalizeTavernMemoryState, resolveCardGenerationConfig, restoreHiddenSummarizedMessages, shouldAutoSummarizeTavernMemory, isTavernModelHistoryMessage, isTavernGenerationNotice, getLatestTavernContinuableAssistant, TavernMemoryState } from '../../core/tavern/tavernMemory';
+import { acceptMemorySummaryWrite, mergeImportedBranchLibrary, archiveBranchSnapshot, forkBranchSession, loadBranchLibrary, loadBranchLibraryAsync, readPersistedTavernActiveBranchId, normalizeBranchLibrary, memorySourceFingerprint, projectBranchMemory, recallTavernHistory, reconcileBranchLibrary, replaceActiveBranchMemory, restoreBranchSnapshot, saveBranchLibrary, saveBranchLibraryAsync, setActiveSessionImmersive, setActiveSessionVariables, setActiveStoryPlay, startFreshBranchSession, activeBranchSession, setActiveImmersiveTemplate, type TavernBranchLibrary } from '../../core/tavern/tavernBranchMemory';
 import {
   applyMvuVariableUpdates,
   buildTavernVariablesContext,
@@ -351,22 +222,7 @@ import {
   normalizeTavernVariables,
   type TavernVariableMap,
 } from '../../core/tavern/tavernVariables';
-import {
-  applyPersistentStRegexOnCommit,
-  applyTavernRegexPresetToScripts,
-  getTavernPersistentRegexRuleKey,
-  getTavernPersistentRegexContentKey,
-  getStRegexScriptsForStoredMessage,
-  applyStRegexScripts,
-  applyTavernRegexPresetByQuery,
-  detectRichHtmlCardMarkup,
-  isCardScopedRegexMuted,
-  loadGlobalStRegexScripts,
-  loadTavernRegexPresets,
-  applyTavernRegexPresetById,
-  saveGlobalStRegexScripts,
-  setCardScopedRegexMuted,
-} from '../../core/tavern/tavernRegexScripts';
+import { applyPersistentStRegexOnCommit, applyTavernRegexPresetToScripts, getTavernPersistentRegexRuleKey, getTavernPersistentRegexContentKey, getStRegexScriptsForStoredMessage, applyStRegexScripts, detectRichHtmlCardMarkup, isCardScopedRegexMuted, loadGlobalStRegexScripts, loadTavernRegexPresets, applyTavernRegexPresetById, setCardScopedRegexMuted } from '../../core/tavern/tavernRegexScripts';
 import {
   allowExternalMediaForCard,
   isExternalMediaBlockedForCard,
@@ -375,19 +231,7 @@ import {
   type TavernExternalMediaPolicy,
   isRemoteExternalMediaUrl,
 } from '../../core/tavern/tavernExternalMedia';
-import {
-  createQuickReplyProgrammatically,
-  findQuickReplyByTarget,
-  getActiveQuickRepliesForCard,
-  getAutoQuickRepliesForTrigger,
-  getQuickRepliesByAutomationIds,
-  loadTavernQuickReplySets,
-  resolveQuickReplyClick,
-  saveTavernQuickReplySets,
-  toggleChatScopedQuickReplySet,
-  type ResolvedTavernQuickReply,
-  type TavernQuickReplyLifecycleTrigger,
-} from '../../core/tavern/tavernQuickReplies';
+import { findQuickReplyByTarget, getActiveQuickRepliesForCard, getAutoQuickRepliesForTrigger, getQuickRepliesByAutomationIds, loadTavernQuickReplySets, resolveQuickReplyClick, type ResolvedTavernQuickReply, type TavernQuickReplyLifecycleTrigger } from '../../core/tavern/tavernQuickReplies';
 // Wave 56: tavernMcpClient / stExtensionHost / tavernVectorMemory / tavernDataBank (tavern-sync-ext) 按需动态加载
 import {
   applyConnectionProfileFullSnapshot,
@@ -396,13 +240,7 @@ import {
   loadTavernConnectionProfiles,
 } from '../../core/tavern/tavernConnectionProfiles';
 import type { TavernPromptInspectorSnapshot } from './TavernPromptInspectorModal';
-import {
-  consumeEphemeralTavernPromptInjections,
-  flushTavernPromptInjections,
-  getTavernPromptInjections,
-  isTavernSlashScript,
-  setTavernPromptInjection,
-} from '../../core/tavern/tavernSlashRuntimeLite';
+import { consumeEphemeralTavernPromptInjections, getTavernPromptInjections, isTavernSlashScript, setTavernPromptInjection } from '../../core/tavern/tavernSlashRuntimeLite';
 import type {
   TavernSlashScriptHost,
   TavernSlashScriptResult,
@@ -424,20 +262,12 @@ const validateTavernSlashBrowserScript = async (rawScript: string): Promise<stri
   return mod.validateTavernSlashBrowserScript(rawScript);
 };
 import { buildTavernThinkingTranslationPrompt, buildTavernTranslationPrompt, cleanTranslatedOutput, isTavernTranslationSourceCurrent, loadTavernTranslationConfig, shouldSkipTranslationForTargetLang } from '../../core/tavern/tavernTranslator';
-import { activateTavernSwipe, deleteSingleSwipeAt, getActiveTavernSwipeIndex, pruneUnpinnedSwipes } from '../../core/tavern/tavernSwipeGallery';
+import { activateTavernSwipe, deleteSingleSwipeAt, getActiveTavernSwipeIndex } from '../../core/tavern/tavernSwipeGallery';
 import { recordMessageEditSnapshot, resolveTavernUserMessageEdit, undoMessageEditSnapshot } from '../../core/tavern/tavernMessageEditHistory';
 import { MAX_TAVERN_MESSAGE_THINKING_CHARS } from '../../core/tavern/tavernMessageAttachmentLimits';
 // Wave 57: auditTavernPromptCache 按需在打开 Prompt 透视镜时加载
 import { extractInlineSceneImageDirectives } from '../../core/tavern/tavernInlineSceneImg';
-import {
-  StreamingSpeechSentenceBuffer,
-  loadTavernCustomTtsConfig,
-  prefetchCustomTts,
-  resolveCustomTtsConfigForSpeaker,
-  speakWithCustomTts,
-  stopCustomTtsPlayback,
-  unlockCustomTtsAudio,
-} from '../../core/tavern/tavernCustomTts';
+import { StreamingSpeechSentenceBuffer, loadTavernCustomTtsConfig, prefetchCustomTts, resolveCustomTtsConfigForSpeaker, stopCustomTtsPlayback, unlockCustomTtsAudio } from '../../core/tavern/tavernCustomTts';
 import {
   buildImmersiveStoryPrompt,
   buildImmersiveTailReminder,
@@ -449,51 +279,9 @@ import {
   readImmersiveMemoryFacts,
   type ImmersiveCastContext,
 } from '../../core/tavern/immersiveStory';
-import {
-  buildTavernAuthorNoteContext,
-  composeAuthorNoteWithCardDepthPrompt,
-  deleteCustomAuthorNoteTemplate,
-  getTavernAuthorNoteScanText,
-  injectTavernAuthorNote,
-  listAllAuthorNoteTemplates,
-  normalizeTavernAuthorNote,
-  saveCustomAuthorNoteTemplate,
-  TAVERN_AUTHOR_NOTE_MAX_DEPTH,
-  TAVERN_AUTHOR_NOTE_MAX_FREQUENCY,
-  TAVERN_AUTHOR_NOTE_MAX_LENGTH,
-  TavernAuthorNoteState,
-} from '../../core/tavern/tavernAuthorNote';
-import {
-  applyGroupScenarioOverride,
-  buildGroupAppendContext,
-  exportGroupSceneTemplateJson,
-  parseGroupSceneTemplateJson,
-  reorderGroupParticipants,
-  loadTavernGroupChatSettings,
-  saveTavernGroupChatSettings,
-  selectNextGroupSpeakers,
-  upgradeSoloMessagesForGroup,
-  type TavernGroupChatSettings,
-} from '../../core/tavern/tavernGroupChat';
-import {
-  applyChapterCollapseToMessages,
-  buildAutoChatTitlePrompt,
-  buildChapterCollapsePrompt,
-  computeChatPerformanceTelemetry,
-  computeGlobalTavernStatsAsync,
-  type TavernGlobalStatsSummary,
-  computeTavernChatStats,
-  deleteTavernAutoBackup,
-  extractFloorRangeMessages,
-  formatPerformanceTelemetrySummary,
-  loadTavernAutoBackups,
-  loadTavernAutoBackupsAsync,
-  parseAutoChatTitleReply,
-  saveTavernAutoBackupAsync,
-  spliceTavernChatMessages,
-  canRestoreTavernAutoBackupInPlace,
-  type TavernAutoBackupSnapshot,
-} from '../../core/tavern/tavernChatBackups';
+import { buildTavernAuthorNoteContext, composeAuthorNoteWithCardDepthPrompt, getTavernAuthorNoteScanText, injectTavernAuthorNote, TavernAuthorNoteState } from '../../core/tavern/tavernAuthorNote';
+import { applyGroupScenarioOverride, buildGroupAppendContext, loadTavernGroupChatSettings, saveTavernGroupChatSettings, selectNextGroupSpeakers, upgradeSoloMessagesForGroup, type TavernGroupChatSettings } from '../../core/tavern/tavernGroupChat';
+import { computeGlobalTavernStatsAsync, type TavernGlobalStatsSummary, deleteTavernAutoBackup, loadTavernAutoBackups, loadTavernAutoBackupsAsync, saveTavernAutoBackupAsync, spliceTavernChatMessages, canRestoreTavernAutoBackupInPlace, type TavernAutoBackupSnapshot } from '../../core/tavern/tavernChatBackups';
 import type { TavernGalleryMediaItem } from './TavernVisualToolsModals';
 const TavernHeaderMoreMenuItems = lazy(() => import('./TavernChatActionMenus').then((m) => ({ default: m.TavernHeaderMoreMenuItems })));
 const TavernCallMenuOverlay = lazy(() => import('./TavernChatActionMenus').then((m) => ({ default: m.TavernCallMenuOverlay })));
@@ -511,11 +299,7 @@ import { useTavernBatchSelection } from './hooks/useTavernBatchSelection';
 import { useTavernMemoryBooks } from './hooks/useTavernMemoryBooks';
 import { useTavernGuidedDirector } from './hooks/useTavernGuidedDirector';
 import { useTavernDryRun } from './hooks/useTavernDryRun';
-import {
-  executeWithKeyPoolAndFallback,
-  pickNextApiKeyFromPool,
-  resolveFallbackModelConfig,
-} from '../../core/tavern/tavernKeyPool';
+import { executeWithKeyPoolAndFallback, resolveFallbackModelConfig } from '../../core/tavern/tavernKeyPool';
 import {
   resolveTavernUtilityModelForTask,
   type TavernUtilityTaskKind,
@@ -537,50 +321,16 @@ import {
 } from '../../core/tavern/tavernCardOverrides';
 // Wave 58: 宏自动补全浮层仅在用户输入 {{ 或手动唤起时按需加载
 const TavernMacroAutocompletePopover = lazy(() => import('./TavernMacroAutocomplete').then((m) => ({ default: m.TavernMacroAutocompletePopover })));
-import {
-  appendObjectiveChainSteps,
-  buildObjectiveBreakdownPrompt,
-  buildObjectiveEvaluationPrompt,
-  buildTavernObjectivesDepthEntry,
-  loadTavernObjectives,
-  parseObjectiveBreakdownResult,
-  parseObjectiveEvaluationResult,
-  saveTavernObjectives,
-  type TavernObjectivesState,
-} from '../../core/tavern/tavernObjectives';
-import {
-  inferSceneSoundFromText,
-  isDynamicSceneAudioEnabled,
-  resolveSceneSoundByName,
-  SCENE_SOUNDS,
-  setDynamicSceneAudioEnabled,
-} from '../../core/tavern/sceneAudio';
+import { buildObjectiveEvaluationPrompt, buildTavernObjectivesDepthEntry, loadTavernObjectives, parseObjectiveEvaluationResult, saveTavernObjectives, type TavernObjectivesState } from '../../core/tavern/tavernObjectives';
+import { inferSceneSoundFromText, isDynamicSceneAudioEnabled, SCENE_SOUNDS, setDynamicSceneAudioEnabled } from '../../core/tavern/sceneAudio';
 import {
   loadTavernExtensionMasterState,
   saveTavernExtensionMasterState,
   TAVERN_EXTENSION_MASTER_CHANGED_EVENT,
 } from '../../core/tavern/tavernExtensionMaster';
-import {
-  buildTrackerDepthEntry,
-  buildTrackerUpdatePrompt,
-  hasTrackerContent,
-  loadTavernSceneTracker,
-  parseTrackerUpdateJson,
-  saveTavernSceneTracker,
-  type TavernSceneTrackerState,
-} from '../../core/tavern/tavernSceneTracker';
-import {
-  buildPersonaOverlayPromptSection,
-  loadTavernPersonaOverlay,
-  saveTavernPersonaOverlay,
-  type TavernPersonaOverlayState,
-} from '../../core/tavern/tavernPersonaOverlay';
-import {
-  buildWorldbookRecommendPrompt,
-  commitRecommendedWorldbookEntries,
-  parseWorldbookRecommendedEntries,
-  type WorldbookRecommendedEntry,
-} from '../../core/tavern/tavernWorldbooks';
+import { buildTrackerDepthEntry, hasTrackerContent, loadTavernSceneTracker, type TavernSceneTrackerState } from '../../core/tavern/tavernSceneTracker';
+import { buildPersonaOverlayPromptSection, loadTavernPersonaOverlay, type TavernPersonaOverlayState } from '../../core/tavern/tavernPersonaOverlay';
+import { type WorldbookRecommendedEntry } from '../../core/tavern/tavernWorldbooks';
 // Wave 56: 23 个创意工坊模块 (tavern-workshop) 统一由 tavernWorkshopRuntime 按需动态加载
 import type {
   TavernRewriteStyle,
@@ -607,15 +357,7 @@ import type {
   TavernOutputBlueprintState,
 } from '../../core/tavern/tavernWorkshopRuntime';
 import { exportTextFileWithResult } from '../../core/ui/exportFile';
-import {
-  isAutoBackgroundSwitchEnabled,
-  isVideoBackgroundUrl,
-  loadTavernBackgrounds,
-  matchSceneBackgroundForText,
-  saveTavernBackgrounds,
-  setAutoBackgroundSwitchEnabled,
-  type TavernSceneBackground,
-} from '../../core/tavern/tavernBackgrounds';
+import { isAutoBackgroundSwitchEnabled, isVideoBackgroundUrl, loadTavernBackgrounds, matchSceneBackgroundForText, type TavernSceneBackground } from '../../core/tavern/tavernBackgrounds';
 import {
   TAVERN_FULLSCREEN_CHANGED_EVENT,
   isTavernFullscreenActive,
@@ -662,39 +404,18 @@ import {
   stitchUserPromptBias,
   toggleMarkdownSelection,
 } from '../../core/tavern/tavernGeneration';
-import {
-  buildTavernNotepadDepthEntry,
-  loadTavernNotepad,
-  saveTavernNotepad,
-  type TavernNotepadState,
-} from '../../core/tavern/tavernNotepad';
+import { buildTavernNotepadDepthEntry, loadTavernNotepad, type TavernNotepadState } from '../../core/tavern/tavernNotepad';
 import { buildTavernContextWindow, computeTavernContextCutoffMessageId, fitCompiledTavernRequest } from '../../core/tavern/tavernContext';
-import {
-  TAVERN_WORLDBOOK_STORAGE_KEY,
-  TAVERN_WORLDBOOKS_CHANGED_EVENT,
-  appendQuickWorldbookEntry,
-  findWorldbookEntryByQuery,
-  findWorldbookEntryForDeletion,
-  clearSingleWorldbookTimedEffect,
-  getWorldbookTimedEffectTurns,
-  inspectWorldbookTimedEffects,
-  loadTavernWorldbooks,
-  loadTavernWorldbooksReadonly,
-  type TavernWorldbook,
-  resetWorldbookTimingState,
-  saveTavernWorldbooks,
-  setWorldbookTimedEffectTurns,
-  updateWorldbookEntryContent,
-} from '../../core/tavern/tavernWorldbooks';
+import { TAVERN_WORLDBOOK_STORAGE_KEY, TAVERN_WORLDBOOKS_CHANGED_EVENT, inspectWorldbookTimedEffects, loadTavernWorldbooks, loadTavernWorldbooksReadonly, type TavernWorldbook } from '../../core/tavern/tavernWorldbooks';
 import { TAVERN_SYNC_MUTATION_EVENT } from '../../core/tavern/tavernSyncEvents';
 import { readLargeTavernValue, TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { TAVERN_QUICK_REPLIES_STORAGE_KEY } from '../../core/tavern/tavernQuickReplies';
 import { TAVERN_REGEX_PRESETS_EVENT, TAVERN_ST_REGEX_STORAGE_KEY } from '../../core/tavern/tavernRegexScripts';
-import { getCardCostumeState, setCardActiveCostume, TAVERN_COSTUMES_CHANGED_EVENT } from '../../core/tavern/tavernCostumes';
+import { loadTavernCostumeStore, TAVERN_COSTUMES_CHANGED_EVENT } from '../../core/tavern/tavernCostumes';
 import { loadTavernSttConfig, processTavernSpeechTranscript } from '../../core/tavern/tavernSpeechCommands';
 import { matchTavernHotkeyAction } from '../../core/tavern/tavernHotkeys';
 import { evaluateTavernReplyQuality } from '../../core/tavern/tavernQualityGuard';
-import { buildReplyLengthNudge, TAVERN_REPLY_LENGTH_META } from '../../core/tavern/tavernReplyLength';
+import { buildReplyLengthNudge } from '../../core/tavern/tavernReplyLength';
 // Wave 55: exportTavernChatAsHtml 在点击导出 HTML 时按需动态加载（保留同名异步封装兼容单测注入）
 const exportTavernChatAsHtml = async (
   input: Parameters<typeof import('../../core/tavern/tavernHtmlExporter').exportTavernChatAsHtml>[0],
@@ -869,93 +590,11 @@ import {
   type TavernQuickFormatAction,
   unwrapTavernOocMessage,
 } from '../../core/tavern/tavernInputFormat';
-import {
-  buildCardThemeScopedCss,
-  loadCardThemeOverride,
-  saveCardThemeOverride,
-  type TavernCardThemeOverride,
-} from '../../core/tavern/tavernCardThemes';
+import { buildCardThemeScopedCss, loadCardThemeOverride, type TavernCardThemeOverride } from '../../core/tavern/tavernCardThemes';
 import { applyTavernTextRules, loadTavernTextRules } from '../../core/tavern/tavernTextRules';
 import type { TavernDiagnosticReport } from '../../core/tavern/tavernDiagnostics';
-import {
-  TAVERN_JAILBREAK_EVENT,
-  TAVERN_JAILBREAK_STORAGE_KEY,
-  compileTavernJailbreakPayload,
-  estimateTavernJailbreakReserveTokens,
-  getActivePresetNudgePrompts,
-  getActivePresetRegexScripts,
-  hasActiveTavernJailbreakContent,
-  loadTavernJailbreakConfig,
-  processReplyWithJailbreakPreset,
-  resolveActiveTavernJailbreakPreset,
-  saveTavernJailbreakConfig,
-  stitchTavernJailbreakPrefill,
-  type TavernDepthInjectedMessage,
-  type TavernJailbreakConfig,
-  type TavernJailbreakTrigger,
-} from '../../core/tavern/tavernJailbreak';
-import {
-  Activity,
-  Archive,
-  AudioLines,
-  Bookmark,
-  BookOpen,
-  Brain,
-  Braces,
-  Calculator,
-  Camera,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Code,
-  Copy,
-  Download,
-  Eye,
-  EyeOff,
-  Flame,
-  GitBranch,
-  Grid2X2,
-  HardDrive,
-  History as HistoryIcon,
-  Layers3,
-  Music2,
-  IdCard,
-  Image as ImageIcon,
-  Maximize2,
-  MessageSquarePlus,
-  Mic,
-  Minimize2,
-  MonitorPlay,
-  MoreHorizontal,
-  OctagonX,
-  Palette,
-  Pencil,
-  Phone,
-  PhoneIncoming,
-  Megaphone,
-  Play,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  Scissors,
-  Search,
-  Send,
-  ShieldCheck,
-  ShieldOff,
-  Sparkles,
-  Square,
-  Target,
-  Terminal,
-  Trash2,
-  Upload,
-  UserCheck,
-  Users,
-  Volume2,
-  VolumeX,
-  WandSparkles,
-  X,
-  Zap,
-} from 'lucide-react';
+import { TAVERN_JAILBREAK_EVENT, TAVERN_JAILBREAK_STORAGE_KEY, compileTavernJailbreakPayload, estimateTavernJailbreakReserveTokens, getActivePresetNudgePrompts, getActivePresetRegexScripts, loadTavernJailbreakConfig, processReplyWithJailbreakPreset, resolveActiveTavernJailbreakPreset, stitchTavernJailbreakPrefill, type TavernDepthInjectedMessage, type TavernJailbreakConfig, type TavernJailbreakTrigger } from '../../core/tavern/tavernJailbreak';
+import { AudioLines, Brain, Braces, Flame, Grid2X2, Image as ImageIcon, Maximize2, Mic, MoreHorizontal, Pencil, Play, RotateCcw, Send, Sparkles, Square, Target, UserCheck, Volume2, VolumeX, WandSparkles, X, Zap } from 'lucide-react';
 import { useOverlayBack as useRootOverlayBack } from './useOverlayBack';
 const loadTavernJsonl = () => import('../../core/tavern/tavernJsonl');
 const exportSillyTavernJsonl = async (
@@ -989,87 +628,6 @@ const TAVERN_SESE_BOOST_PROMPT = `
 ==================================================
 `.trim();
 
-const wrapCanvasText = (
-  context: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  maxWidth: number,
-  lineHeight: number,
-  maxLines: number,
-) => {
-  const characters = [...text.replace(/\s+/g, ' ').trim()];
-  let line = '';
-  let lineIndex = 0;
-  for (const character of characters) {
-    const candidate = line + character;
-    if (context.measureText(candidate).width > maxWidth && line) {
-      context.fillText(line, x, y + lineIndex * lineHeight);
-      line = character;
-      lineIndex += 1;
-      if (lineIndex >= maxLines) return;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line && lineIndex < maxLines) context.fillText(line, x, y + lineIndex * lineHeight);
-};
-
-const createLocalSceneCard = (card: TavernCharacterCard, messages: ChatMsg[], selectedScene?: string): string => {
-  const canvas = document.createElement('canvas');
-  canvas.width = 768;
-  canvas.height = 960;
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('当前设备无法创建剧情图卡');
-  const seed = [...card.name].reduce((sum, character) => sum + character.charCodeAt(0), 0);
-  const hue = seed % 360;
-  const gradient = context.createLinearGradient(0, 0, 768, 960);
-  gradient.addColorStop(0, `hsl(${hue} 55% 16%)`);
-  gradient.addColorStop(0.55, `hsl(${(hue + 45) % 360} 48% 10%)`);
-  gradient.addColorStop(1, '#070812');
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.globalAlpha = 0.18;
-  for (let index = 0; index < 16; index++) {
-    const radius = 28 + ((seed + index * 31) % 120);
-    context.beginPath();
-    context.arc((seed * (index + 3) * 17) % 768, (index * 113 + seed) % 960, radius, 0, Math.PI * 2);
-    context.strokeStyle = index % 2 ? '#fb7185' : '#67e8f9';
-    context.lineWidth = 2;
-    context.stroke();
-  }
-  context.globalAlpha = 1;
-  context.fillStyle = 'rgba(8,10,22,0.74)';
-  context.fillRect(54, 74, 660, 812);
-  context.strokeStyle = 'rgba(251,113,133,0.72)';
-  context.lineWidth = 3;
-  context.strokeRect(54, 74, 660, 812);
-  context.fillStyle = '#fda4af';
-  context.font = '700 24px serif';
-  context.fillText('TAVERN SCENE', 92, 132);
-  context.fillStyle = '#ffffff';
-  context.font = '700 52px serif';
-  wrapCanvasText(context, card.name, 92, 214, 580, 64, 2);
-  context.fillStyle = '#a5f3fc';
-  context.font = '500 22px serif';
-  wrapCanvasText(context, card.scenario || '魅魔酒馆剧情', 92, 340, 580, 34, 3);
-  const latestScene = selectedScene || [...messages].reverse().find((message) => message.role === 'assistant')?.content
-    || card.firstMessage;
-  context.fillStyle = '#e2e8f0';
-  context.font = '400 28px serif';
-  wrapCanvasText(context, immersiveBodyText(latestScene).slice(0, 520), 92, 500, 580, 44, 7);
-  context.fillStyle = '#94a3b8';
-  context.font = '500 18px sans-serif';
-  context.fillText(`役次元魅魔酒馆 · ${new Date().toLocaleString('zh-CN')}`, 92, 842);
-  return canvas.toDataURL('image/jpeg', 0.78);
-};
-
-const imageExtensionForMime = (mimeType: string) => {
-  if (/png/i.test(mimeType)) return 'png';
-  if (/webp/i.test(mimeType)) return 'webp';
-  return 'jpg';
-};
-
 const loadImageElement = (url: string) => new Promise<HTMLImageElement>((resolve, reject) => {
   const image = new Image();
   image.onload = () => resolve(image);
@@ -1101,16 +659,6 @@ const compressImageForSession = async (url: string, targetLength = 480_000): Pro
     quality = Math.max(0.42, quality - 0.1);
   }
   return candidate;
-};
-
-const extractBase64Image = (url: string): { base64: string; mimeType: string } | null => {
-  const match = url.match(/^data:(image\/(?:png|jpe?g|webp));base64,([\s\S]+)$/i);
-  return match ? { mimeType: match[1].toLowerCase(), base64: match[2] } : null;
-};
-
-const readResponseMimeType = (headers: Record<string, string> | undefined) => {
-  const header = Object.entries(headers || {}).find(([key]) => key.toLowerCase() === 'content-type')?.[1] || '';
-  return /^image\/(?:png|jpe?g|webp)/i.test(header) ? header.split(';')[0] : 'image/jpeg';
 };
 
 const buildInitialGreetingMessage = (
@@ -2252,6 +1800,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   }, []);
   const [extensionMasterPaused, setExtensionMasterPaused] = useState<boolean>(() => loadTavernExtensionMasterState().paused);
   const [costumeVersion, setCostumeVersion] = useState(0);
+  const costumeStoreMap = useMemo(() => (void costumeVersion, loadTavernCostumeStore()), [costumeVersion]);
   const groupTemplateImportRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -4331,6 +3880,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const contextMessages = messages
       .slice(0, targetIndex >= 0 ? targetIndex + 1 : messages.length)
       .slice(-10);
+    const {
+      buildTavernSuggestionPrompt,
+      createFallbackTavernReplySuggestions,
+      parseTavernReplySuggestions,
+    } = await import('../../core/tavern/tavernReplySuggestions');
     const prompt = buildTavernSuggestionPrompt(batch);
 
     try {
@@ -4386,6 +3940,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       setSuggestionPanel({ messageId: message.id, items, loading: false, batch });
     } catch (error: any) {
       if (error?.name === 'AbortError' || controller.signal.aborted) return;
+      const { createFallbackTavernReplySuggestions } = await import('../../core/tavern/tavernReplySuggestions');
       setSuggestionPanel({
         messageId: message.id,
         items: createFallbackTavernReplySuggestions(batch),
@@ -4861,7 +4416,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     if (memorySummaryControllerRef.current) return false;
     const normalized = normalizeTavernMemoryState(sourceState);
     const visibleHistory = history.filter((message) => !message.hiddenFromAi);
-    const request = buildTavernMemorySummaryRequest(activeCard.name, visibleHistory, normalized);
+    const globalGen = store.getGenerationConfig();
+    const request = buildTavernMemorySummaryRequest(activeCard.name, visibleHistory, normalized, {
+      memorySummaryStyle: globalGen.memorySummaryStyle,
+      customMemorySummaryPrompt: globalGen.customMemorySummaryPrompt,
+    });
     if (request.pendingCount < 2 || !request.throughMessageId) {
       if (!silent) setMemorySummaryError('新增对话太少，至少需要一轮玩家与角色消息。');
       return false;
@@ -12201,9 +11760,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     }
   };
 
-  const generateSceneCard = (sourceMessage?: ChatMsg) => {
+  const generateSceneCard = async (sourceMessage?: ChatMsg) => {
     try {
-      const url = createLocalSceneCard(activeCard, messages, sourceMessage?.content);
+      const { createLocalSceneCardRuntime } = await import('./tavernChatTransferRuntime');
+      const url = createLocalSceneCardRuntime(activeCard, messages, sourceMessage?.content);
       if (url.length > 700_000) throw new Error('剧情图卡体积过大，请缩短当前场景后重试');
       const sceneCardMsg: ChatMsg = {
         id: `scene_card_${Date.now()}`,
@@ -13786,7 +13346,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                     msg={msg}
                   isUser={isUser}
                   messageSpeaker={messageSpeaker}
-                  activeCostumeKey={costumeVersion >= 0 ? (getCardCostumeState(messageSpeaker.id).activeCostume || '') : ''}
+                  activeCostumeKey={costumeStoreMap[messageSpeaker.id]?.activeCostume || ''}
                   isGroupScene={isGroupScene}
                   isLocated={locatedMessage === msg.id}
                   fontSize={generationConfig.chatFontSize || chatDisplayConfig.tavernFontSize}

@@ -724,6 +724,60 @@ export const TavernExtensionsRegexSection: React.FC<TavernExtensionsRegexSection
               </div>
             )}
           </section>
+
+          {(() => {
+            const scopedCards = TavernStore.getInstance()
+              .getCards()
+              .filter((c) => Array.isArray(c.regexScripts) && c.regexScripts.length > 0);
+            if (scopedCards.length === 0) return null;
+            const totalScoped = scopedCards.reduce((sum, c) => sum + (c.regexScripts?.length || 0), 0);
+            return (
+              <section
+                data-scoped-regex-overview="true"
+                className="mt-3 rounded-[24px] border border-fuchsia-200/80 bg-white/95 p-3.5 shadow-sm space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-black text-fuchsia-900">🎭 角色卡内置正则总览（ST Scoped Regex · {totalScoped} 条）</h4>
+                    <p className="text-[9.5px] text-slate-500">
+                      以下脚本随角色卡自动生效，如需编辑请在「角色卡 → 编辑工坊 → 正则」中修改。
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-fuchsia-100 px-2 py-0.5 text-[9px] font-black text-fuchsia-700">
+                    {scopedCards.length} 张卡
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {scopedCards.slice(0, 12).map((card) => (
+                    <div key={card.id} className="rounded-xl border border-fuchsia-100 bg-fuchsia-50/35 px-2.5 py-2 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-black text-slate-800">
+                        <span className="truncate">{card.name}</span>
+                        <span className="shrink-0 font-mono text-[9px] text-fuchsia-700">{card.regexScripts!.length} 条</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {card.regexScripts!.slice(0, 6).map((sc: any, idx: number) => (
+                          <span
+                            key={sc.id || `${card.id}_${idx}`}
+                            title={`${sc.findRegex || ''} → ${sc.replaceString || ''}`}
+                            className={`rounded-md border px-1.5 py-0.5 text-[8.5px] font-bold ${
+                              sc.disabled
+                                ? 'border-slate-200 bg-slate-50 text-slate-400 line-through'
+                                : 'border-fuchsia-200 bg-white text-fuchsia-800'
+                            }`}
+                          >
+                            {sc.scriptName || `内置正则 #${idx + 1}`}
+                          </span>
+                        ))}
+                        {card.regexScripts!.length > 6 && (
+                          <span className="text-[8.5px] text-slate-400">+{card.regexScripts!.length - 6}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
         </>
   );
 };

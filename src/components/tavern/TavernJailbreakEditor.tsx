@@ -3,93 +3,17 @@ import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import {
-  Check,
-  ChevronDown,
-  ChevronUp,
-  ClipboardPaste,
-  Copy,
-  Download,
-  Eye,
-  EyeOff,
-  FlaskConical,
-  GripVertical,
-  Layers,
-  Loader2,
-  Pin,
-  Play,
-  Plus,
-  Search,
-  ShieldAlert,
-  ShieldOff,
-  Sliders,
-  Sparkles,
-  Square,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, ClipboardPaste, Copy, Download, Eye, EyeOff, FlaskConical, GripVertical, Layers, Pin, Plus, Search, ShieldAlert, ShieldOff, Sliders, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { TavernStore } from '../../core/tavern/tavernData';
 import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
-import { DelimitedListInput } from './DelimitedListInput';
-import type { SillyTavernRegexScript } from '../../core/tavern/tavernRegexScripts';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tavernConnectionProfiles';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { LLMClient } from '../../core/ai/llmClient';
 import { useAppStore } from '../../store/useAppStore';
-import {
-  BUILT_IN_JAILBREAK_STARTER_PRESETS,
-  TAVERN_JAILBREAK_EVENT,
-  TAVERN_JAILBREAK_MARKER_LABELS,
-  TAVERN_JAILBREAK_MAX_DEPTH,
-  TAVERN_JAILBREAK_MAX_ENTRIES,
-  TAVERN_JAILBREAK_MAX_FIELD_LENGTH,
-  TAVERN_JAILBREAK_MAX_NAME_LENGTH,
-  TAVERN_JAILBREAK_MAX_PREFILL_LENGTH,
-  TAVERN_JAILBREAK_MAX_PRESETS,
-  TAVERN_JAILBREAK_MAX_STOP_STRINGS,
-  TAVERN_JAILBREAK_POSITION_LABELS,
-  TAVERN_JAILBREAK_POST_PROCESSING_META,
-  TAVERN_JAILBREAK_TRIGGER_LABELS,
-  buildTavernJailbreakPreview,
-  compileTavernJailbreakPayload,
-  computeJailbreakPresetDiff,
-  convertPresetToInterleavedMarkers,
-  countActivePresetEntries,
-  expandPresetToGranularMarkers,
-  createEmptyTavernJailbreakEntry,
-  createEmptyTavernJailbreakPreset,
-  duplicateJailbreakPromptEntry,
-  estimatePresetTokens,
-  exportPresetAsSillyTavernJson,
-  getActiveTavernJailbreakPreset,
-  hasInterleavedMarkers,
-  importTavernJailbreakJson,
-  installBuiltInJailbreakPreset,
-  loadTavernJailbreakConfig,
-  processReplyWithJailbreakPreset,
-  resolveActiveTavernJailbreakPreset,
-  sanitizeStopStrings,
-  sanitizeStripTags,
-  sanitizeTriggers,
-  saveTavernJailbreakConfig,
-  stitchTavernJailbreakPrefill,
-  trySaveTavernJailbreakConfig,
-  type TavernJailbreakConfig,
-  type TavernJailbreakEntry,
-  type TavernJailbreakPosition,
-  type TavernJailbreakPostProcessing,
-  type TavernJailbreakPreset,
-  type TavernJailbreakRole,
-  type TavernJailbreakTrigger,
-} from '../../core/tavern/tavernJailbreak';
+import { BUILT_IN_JAILBREAK_STARTER_PRESETS, TAVERN_JAILBREAK_EVENT, TAVERN_JAILBREAK_MARKER_LABELS, TAVERN_JAILBREAK_MAX_DEPTH, TAVERN_JAILBREAK_MAX_ENTRIES, TAVERN_JAILBREAK_MAX_FIELD_LENGTH, TAVERN_JAILBREAK_MAX_NAME_LENGTH, TAVERN_JAILBREAK_MAX_PREFILL_LENGTH, TAVERN_JAILBREAK_MAX_PRESETS, TAVERN_JAILBREAK_MAX_STOP_STRINGS, TAVERN_JAILBREAK_POSITION_LABELS, TAVERN_JAILBREAK_POST_PROCESSING_META, TAVERN_JAILBREAK_TRIGGER_LABELS, buildTavernJailbreakPreview, compileTavernJailbreakPayload, convertPresetToInterleavedMarkers, countActivePresetEntries, expandPresetToGranularMarkers, createEmptyTavernJailbreakEntry, createEmptyTavernJailbreakPreset, duplicateJailbreakPromptEntry, estimatePresetTokens, exportPresetAsSillyTavernJson, getActiveTavernJailbreakPreset, hasInterleavedMarkers, importTavernJailbreakJson, installBuiltInJailbreakPreset, loadTavernJailbreakConfig, processReplyWithJailbreakPreset, resolveActiveTavernJailbreakPreset, sanitizeStopStrings, sanitizeStripTags, sanitizeTriggers, saveTavernJailbreakConfig, stitchTavernJailbreakPrefill, trySaveTavernJailbreakConfig, type TavernJailbreakConfig, type TavernJailbreakEntry, type TavernJailbreakPosition, type TavernJailbreakPostProcessing, type TavernJailbreakPreset, type TavernJailbreakRole, type TavernJailbreakTrigger } from '../../core/tavern/tavernJailbreak';
 import { useOverlayBack } from './useOverlayBack';
-import {
-  diffJailbreakPresets,
-  loadPresetSnapshots,
-  savePresetSnapshot,
-} from '../../core/tavern/tavernPresetDiff';
+import { savePresetSnapshot } from '../../core/tavern/tavernPresetDiff';
 
 const TavernJailbreakAuxPanels = lazy(() => import('./TavernJailbreakAuxPanels').then((m) => ({ default: m.TavernJailbreakAuxPanels })));
 const TavernJailbreakAdvancedPanels = lazy(() => import('./TavernJailbreakAdvancedPanels').then((m) => ({ default: m.TavernJailbreakAdvancedPanels })));

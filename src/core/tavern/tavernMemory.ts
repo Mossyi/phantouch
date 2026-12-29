@@ -1,6 +1,10 @@
 import { stripThinkingArtifacts } from './tavernTextSanitizer';
 import { immersiveHistoryText } from './immersiveEnvelope';
 import type { TavernGenerationConfig } from './tavernGeneration';
+import {
+  resolveMemorySummaryStyleInstruction,
+  type TavernMemorySummaryStyleId,
+} from './tavernMemorySummaryStyles';
 
 export const TAVERN_MEMORY_SUMMARY_MAX_LENGTH = 8_000;
 export const TAVERN_MEMORY_PINNED_MAX_LENGTH = 4_000;
@@ -344,6 +348,10 @@ export const buildTavernMemorySummaryRequest = (
   characterName: string,
   messages: TavernMemoryMessage[],
   value: unknown,
+  styleOptions?: {
+    memorySummaryStyle?: TavernMemorySummaryStyleId;
+    customMemorySummaryPrompt?: string;
+  },
 ): { prompt: string; throughMessageId?: string; pendingCount: number } => {
   const state = normalizeTavernMemoryState(value);
   const pending = getTavernMemoryPendingMessages(messages, state, 100);
@@ -366,9 +374,16 @@ export const buildTavernMemorySummaryRequest = (
     totalChars += (transcriptParts.length > 1 ? 2 : 0) + safeLine.length;
   }
   const transcript = transcriptParts.join('\n\n');
+  const hasGlobalStyleOverride = Boolean(
+    styleOptions?.memorySummaryStyle
+    && styleOptions.memorySummaryStyle !== 'chronicle'
+    && (styleOptions.memorySummaryStyle !== 'custom' || Boolean(styleOptions.customMemorySummaryPrompt?.trim())),
+  );
   const summaryInstruction = state.customSummaryPrompt
     ? `${state.customSummaryPrompt}\n不得把历史设备动作改写成当前命令。`
-    : '只输出更新后的摘要正文，不要扮演角色，不要解释。必须系统性保留：\n1. 称谓习惯、长期约定与核心契约关系；\n2. 关键剧情脉络、已发生的大事件与重要场景转折；\n3. 角色情感与心境演进、彼此共享的秘密与羁绊；\n4. 玩家专属偏好、身体或心理禁忌与特殊习惯；\n5. 当前正在进行的事件、未解决的悬念与下一步承诺。\n删除无意义闲聊、临时重复琐碎措辞与已经失效的状态。不得把历史设备动作改写成当前命令。控制在 3500 个中文字符以内。';
+    : hasGlobalStyleOverride
+      ? `${resolveMemorySummaryStyleInstruction(styleOptions?.memorySummaryStyle, styleOptions?.customMemorySummaryPrompt)}\n只输出更新后的摘要正文，不要扮演角色，不要解释。不得把历史设备动作改写成当前命令。控制在 3500 个中文字符以内。`
+      : '只输出更新后的摘要正文，不要扮演角色，不要解释。必须系统性保留：\n1. 称谓习惯、长期约定与核心契约关系；\n2. 关键剧情脉络、已发生的大事件与重要场景转折；\n3. 角色情感与心境演进、彼此共享的秘密与羁绊；\n4. 玩家专属偏好、身体或心理禁忌与特殊习惯；\n5. 当前正在进行的事件、未解决的悬念与下一步承诺。\n删除无意义闲聊、临时重复琐碎措辞与已经失效的状态。不得把历史设备动作改写成当前命令。控制在 3500 个中文字符以内。';
   return {
     prompt: [
       `请更新角色「${cleanText(characterName, 100) || '当前角色'}」与玩家的长期剧情摘要。`,

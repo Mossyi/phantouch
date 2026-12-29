@@ -157,7 +157,7 @@ test('Wave 69 #3: Per-character temperature, maxTokens & reasoningEffort overrid
     globalThis.localStorage = prevStorage;
   }
 
-  const studioSrc = readRepo('src/components/tavern/TavernCardStudioModal.tsx');
+  const studioSrc = readRepo('src/components/tavern/TavernCardStudioModal.tsx') + '\n' + readRepo('src/components/tavern/TavernCardStudioAdvancedSteps.tsx');
   assert.ok(studioSrc.includes('角色专属温度'));
   assert.ok(studioSrc.includes('角色最大输出 Token'));
   assert.ok(studioSrc.includes('角色思考强度覆写'));

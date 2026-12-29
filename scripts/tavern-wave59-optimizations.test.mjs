@@ -339,7 +339,7 @@ test('Wave 59 #5/#6/#7: Distinct swipe trigger, explicit cache_control + caching
     ],
   }, false);
 
-  assert.equal(anthropicBody.output_config?.effort, 'max', 'xhigh on Claude Opus 4.7 should emit output_config.effort = max even with thinkingBudget');
+  assert.equal(anthropicBody.output_config?.effort, 'xhigh', 'Wave 73: Claude Opus 4.7 natively supports output_config.effort = xhigh even with thinkingBudget');
   assert.equal(anthropicBody.thinking?.type, 'adaptive', 'Wave 71: Claude Opus 4.7 requires adaptive thinking rather than budget_tokens');
   assert.ok(Array.isArray(anthropicBody.system) && anthropicBody.system.length === 2, 'explicit system cacheControl should split system blocks');
   assert.deepEqual(anthropicBody.system[0].cache_control, { type: 'ephemeral', ttl: '1h' });

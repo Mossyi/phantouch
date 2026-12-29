@@ -148,7 +148,7 @@ test('Wave 71 #1 & #4 & #7: Anthropic Opus 4.7/4.5, stop_sequences >4, Responses
     thinkingBudget: 4096,
     stop: ['s1', 's2', 's3', 's4', 's5', 's6'],
   }, false);
-  assert.deepEqual(opus47Body.thinking, { type: 'adaptive' });
+  assert.deepEqual(opus47Body.thinking, { type: 'adaptive', display: 'summarized' });
   assert.deepEqual(opus47Body.output_config, { effort: 'high' });
   assert.equal((opus47Body.stop_sequences).length, 6, 'Anthropic stop_sequences must support >4 entries');
 

@@ -1,7 +1,6 @@
 const TavernApiAdvancedModelSection = lazy(() => import('./TavernApiAdvancedModelSection').then((m) => ({ default: m.TavernApiAdvancedModelSection })));
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { isNonComposingEnter } from '../../utils/ime';
-import { DelimitedListInput } from './DelimitedListInput';
 const TavernApiBackupSection = lazy(() =>
   import('./TavernApiBackupSection').then((m) => ({ default: m.TavernApiBackupSection })),
 );
@@ -12,16 +11,9 @@ const TavernApiImageSection = lazy(() =>
   import('./TavernApiImageSection').then((m) => ({ default: m.TavernApiImageSection })),
 );
 import { useAppStore } from '../../store/useAppStore';
-import {
-  getTavernCredentialScope,
-  getTavernImageCredentialScope,
-  TavernStore,
-  VOLCENGINE_PLAN_IMAGE_BASE_URL,
-  VOLCENGINE_PLAN_IMAGE_MODEL,
-} from '../../core/tavern/tavernData';
-import { TavernApiProtocol, TavernImageModelConfig, TavernInstructTemplate, TavernModelConfig, TavernReasoningEffort } from '../../core/tavern/tavernTypes';
-import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/instructTemplates';
-import { parseFlexibleExcludeList, parseFlexibleJsonOrYamlObject } from '../../core/ai/nativeProviderAdapters';
+import { getTavernCredentialScope, TavernStore } from '../../core/tavern/tavernData';
+import { TavernApiProtocol, TavernImageModelConfig, TavernModelConfig } from '../../core/tavern/tavernTypes';
+import { parseFlexibleJsonOrYamlObject } from '../../core/ai/nativeProviderAdapters';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import {
   applyConnectionProfileFullSnapshot,
@@ -41,7 +33,6 @@ import {
   TAVERN_REGEX_PRESETS_EVENT,
   type TavernRegexPreset,
 } from '../../core/tavern/tavernRegexScripts';
-import { exportTextFile } from '../../core/ui/exportFile';
 // Wave 49 (8th lazy-split slimming): 外观与语音交互独立按需分包
 // Covers: TAVERN_BUILT_IN_UI_THEMES / serializeTavernUiThemeJson / parseTavernUiThemeJson / 纯享单页聚焦模式 /
 // 极速流畅模式 (Fast UI) / 角色库防剧透 (Spoiler-Free) / 减弱动效 (A11y) / 高对比度阅读 /
@@ -87,32 +78,8 @@ import {
   focusHighlightedSettingElement,
   highlightMatchingSettingsInDom,
 } from '../../core/tavern/tavernSettingSearch';
-import {
-  applyTavernGenerationPreset,
-  TAVERN_PROMPT_SECTION_IDS,
-  TavernGenerationConfig,
-  TavernGenerationPresetId,
-  TavernPromptSectionId,
-} from '../../core/tavern/tavernGeneration';
-import {
-  DEFAULT_SILICONFLOW_IMAGE_MODEL,
-  DEFAULT_SILICONFLOW_IMAGE_SIZE,
-  DEFAULT_SILICONFLOW_IMAGE_STEPS,
-  COMFYUI_DEFAULT_SAMPLER,
-  COMFYUI_DEFAULT_SCHEDULER,
-  LOCAL_SD_DEFAULT_BACKEND,
-  LOCAL_SD_DEFAULT_BASE_URL,
-  LOCAL_SD_DEFAULT_CFG_SCALE,
-  LOCAL_SD_DEFAULT_HEIGHT,
-  LOCAL_SD_DEFAULT_SAMPLER,
-  LOCAL_SD_DEFAULT_STEPS,
-  LOCAL_SD_DEFAULT_WIDTH,
-  LOCAL_SD_SAMPLERS,
-  SILICONFLOW_IMAGE_BASE_URL,
-  SILICONFLOW_IMAGE_MODELS,
-  SILICONFLOW_QWEN_IMAGE_SIZES,
-  isSiliconflowImageEditModel,
-} from '../../core/tavern/tavernImageModels';
+import { applyTavernGenerationPreset, TavernGenerationConfig, TavernGenerationPresetId, TavernPromptSectionId } from '../../core/tavern/tavernGeneration';
+import { COMFYUI_DEFAULT_SAMPLER, COMFYUI_DEFAULT_SCHEDULER, LOCAL_SD_DEFAULT_BACKEND, LOCAL_SD_DEFAULT_SAMPLER } from '../../core/tavern/tavernImageModels';
 const DZMM_API_SETTINGS_URL = 'https://www.dzmm.ai/settings/api';
 const DZMM_CARD_CHAT_BASE_URL = 'https://api.sillytraven.dev/api/xiaoshuoai/ext/v2';
 import {

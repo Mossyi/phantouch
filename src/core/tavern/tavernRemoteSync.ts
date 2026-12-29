@@ -247,6 +247,8 @@ interface SyncedPresetsPayload {
   chatPersonaLock?: Record<string, unknown>;
   chatSysprompt?: Record<string, unknown>;
   chatExampleOverrides?: Record<string, unknown>;
+  chatFieldOverrides?: Record<string, unknown>;
+  tagStyles?: Record<string, unknown>;
   cardThemes?: Record<string, unknown>;
   customLogitBiasPresets?: unknown[];
   updatedAt: number;
@@ -747,6 +749,18 @@ const buildLocalItemPayload = async (
       chatExampleOverrides: (() => {
         try {
           const parsed = JSON.parse(localStorage.getItem('ycy_tavern_chat_example_overrides_v1') || '{}');
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch { return {}; }
+      })(),
+      chatFieldOverrides: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_chat_field_overrides_v1') || '{}');
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch { return {}; }
+      })(),
+      tagStyles: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_tag_styles_v1') || '{}');
           return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
         } catch { return {}; }
       })(),
@@ -1723,6 +1737,12 @@ export const pullTavernDataFromNas = async (
               if (remotePresets.chatExampleOverrides && typeof remotePresets.chatExampleOverrides === 'object' && !Array.isArray(remotePresets.chatExampleOverrides)) {
                 try { localStorage.setItem('ycy_tavern_chat_example_overrides_v1', JSON.stringify(remotePresets.chatExampleOverrides)); } catch {}
               }
+              if (remotePresets.chatFieldOverrides && typeof remotePresets.chatFieldOverrides === 'object' && !Array.isArray(remotePresets.chatFieldOverrides)) {
+                try { localStorage.setItem('ycy_tavern_chat_field_overrides_v1', JSON.stringify(remotePresets.chatFieldOverrides)); } catch {}
+              }
+              if (remotePresets.tagStyles && typeof remotePresets.tagStyles === 'object' && !Array.isArray(remotePresets.tagStyles)) {
+                try { localStorage.setItem('ycy_tavern_tag_styles_v1', JSON.stringify(remotePresets.tagStyles)); } catch {}
+              }
               if (remotePresets.cardThemes && typeof remotePresets.cardThemes === 'object' && !Array.isArray(remotePresets.cardThemes)) {
                 try { localStorage.setItem('ycy_tavern_card_themes_v1', JSON.stringify(remotePresets.cardThemes)); } catch {}
               }
@@ -1918,6 +1938,8 @@ export const pullTavernDataFromNas = async (
               mergeLocalMapMissingKeys('ycy_tavern_chat_persona_lock_v1', remotePresets.chatPersonaLock);
               mergeLocalMapMissingKeys('ycy_tavern_chat_sysprompt_v1', remotePresets.chatSysprompt);
               mergeLocalMapMissingKeys('ycy_tavern_chat_example_overrides_v1', remotePresets.chatExampleOverrides);
+              mergeLocalMapMissingKeys('ycy_tavern_chat_field_overrides_v1', remotePresets.chatFieldOverrides);
+              mergeLocalMapMissingKeys('ycy_tavern_tag_styles_v1', remotePresets.tagStyles);
               mergeLocalMapMissingKeys('ycy_tavern_card_themes_v1', remotePresets.cardThemes);
             }
             result.presetsRestored += 1;

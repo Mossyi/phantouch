@@ -3,6 +3,7 @@ import React from 'react';
 import { DelimitedListInput } from './DelimitedListInput';
 import { Save, X } from 'lucide-react';
 import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
+import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { TavernWorldbookPosition, TavernWorldbookRole, TavernWorldbookSelectiveLogic } from '../../core/tavern/tavernWorldbooks';
 
 export const TavernWorldbookEntryEditor: React.FC<Record<string, any>> = ({
@@ -76,6 +77,10 @@ export const TavernWorldbookEntryEditor: React.FC<Record<string, any>> = ({
                   placeholder="命中后注入给 AI 的背景、人物关系或世界规则（输入 {{ 或 Ctrl+Space 联想宏）"
                   className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/50 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
                 />
+                <div data-wb-editor-tokens="true" className="flex items-center justify-between px-1 font-mono text-[9px] text-slate-400">
+                  <span>{(entryDraft.content || '').length} / 12000 字</span>
+                  <span>约 ~{estimateTavernTokenCount(entryDraft.content || '')} tokens</span>
+                </div>
                 <TavernMacroAutocompletePopover
                   value={entryDraft.content}
                   cursorPos={entryMacroCursor}
@@ -216,17 +221,31 @@ export const TavernWorldbookEntryEditor: React.FC<Record<string, any>> = ({
                   </label>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <label className="text-[9px] font-bold text-slate-500">
-                    优先级
-                    <input
-                      type="number"
-                      min="0"
-                      max="9999"
-                      value={entryDraft.priority}
-                      onChange={(event) => setEntryDraft({ ...entryDraft, priority: Number(event.target.value) })}
-                      className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
-                    />
-                  </label>
+                  <div className="space-y-1.5">
+                    <label className="block text-[9px] font-bold text-slate-500">
+                      优先级 (priority)
+                      <input
+                        type="number"
+                        min="0"
+                        max="9999"
+                        value={entryDraft.priority}
+                        onChange={(event) => setEntryDraft({ ...entryDraft, priority: Number(event.target.value) })}
+                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                      />
+                    </label>
+                    <label className="block text-[9px] font-bold text-slate-500">
+                      注入顺序 (ST order，可选)
+                      <input
+                        type="number"
+                        min="0"
+                        max="99999"
+                        value={entryDraft.order ?? ''}
+                        placeholder={String(entryDraft.priority ?? 100)}
+                        onChange={(event) => setEntryDraft({ ...entryDraft, order: event.target.value === '' ? undefined : Number(event.target.value) })}
+                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                      />
+                    </label>
+                  </div>
                   <div className="space-y-1.5 pt-1 text-[9px] font-bold text-slate-500">
                     <label className="flex items-center gap-1.5">
                       <input type="checkbox" checked={entryDraft.enabled} onChange={(event) => setEntryDraft({ ...entryDraft, enabled: event.target.checked })} className="accent-pink-500 rounded" />
@@ -377,7 +396,7 @@ export const TavernWorldbookEntryEditor: React.FC<Record<string, any>> = ({
                     <div>
                       <div className="mb-1 font-bold text-slate-600">仅在指定生成场景触发（全不选 = 全部场景生效）</div>
                       <div className="flex flex-wrap gap-1.5">
-                        {(['normal', 'continue', 'regenerate', 'impersonate', 'quiet'] as const).map((trig) => {
+                        {(['normal', 'continue', 'regenerate', 'swipe', 'impersonate', 'quiet'] as const).map((trig) => {
                           const active = (entryDraft.triggers || []).includes(trig);
                           return (
                             <button
@@ -394,6 +413,30 @@ export const TavernWorldbookEntryEditor: React.FC<Record<string, any>> = ({
                               }`}
                             >
                               {trig}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div data-wb-ccv3-decorators="true">
+                      <div className="mb-1 font-bold text-slate-600">CCv3 快捷装饰器 (Decorators)</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['@@activate', '@@dont_activate', '@@is_greeting 0', '@@keep_activate_after_match'] as const).map((deco) => {
+                          const list: string[] = Array.isArray(entryDraft.decorators) ? entryDraft.decorators : [];
+                          const active = list.includes(deco);
+                          return (
+                            <button
+                              key={deco}
+                              type="button"
+                              onClick={() => {
+                                const next = active ? list.filter((d) => d !== deco) : [...list, deco];
+                                setEntryDraft({ ...entryDraft, decorators: next.length > 0 ? next : undefined });
+                              }}
+                              className={`rounded-md px-2 py-0.5 font-mono text-[9px] font-bold transition ${
+                                active ? 'bg-fuchsia-600 text-white' : 'border border-fuchsia-200 bg-white text-fuchsia-700 hover:bg-fuchsia-50'
+                              }`}
+                            >
+                              {deco}
                             </button>
                           );
                         })}

@@ -80,6 +80,20 @@ html[data-theme="neon"] .bg-rose-50,
 html[data-theme="neon"] [class*="bg-rose-50/"],
 html[data-theme="neon"] .from-pink-50,
 html[data-theme="neon"] [class*="from-pink-50/"],
+html[data-theme="neon"] [class*="from-rose-50"],
+html[data-theme="neon"] [class*="from-red-50"],
+html[data-theme="neon"] [class*="from-indigo-50"],
+html[data-theme="neon"] [class*="from-violet-50"],
+html[data-theme="neon"] [class*="from-purple-50"],
+html[data-theme="neon"] [class*="from-fuchsia-50"],
+html[data-theme="neon"] [class*="from-amber-50"],
+html[data-theme="neon"] [class*="from-amber-100"],
+html[data-theme="neon"] [class*="from-emerald-50"],
+html[data-theme="neon"] [class*="from-teal-50"],
+html[data-theme="neon"] [class*="from-cyan-50"],
+html[data-theme="neon"] [class*="from-sky-50"],
+html[data-theme="neon"] [class*="from-blue-50"],
+html[data-theme="neon"] [class*="from-slate-50"],
 html[data-theme="neon"] [class*="from-white"],
 html[data-theme="neon"] [class*="via-white"],
 html[data-theme="neon"] [class*="from-[#f"],
@@ -95,6 +109,8 @@ html[data-theme="neon"] [class*="bg-[#ff"]:not(.tavern-novel-reader-surface) {
   background-image: none !important;
   border-color: rgba(255, 255, 255, 0.08) !important;
 }
+
+html[data-theme="neon"] .text-slate-950 { color: #f5eef6 !important; }
 
 html[data-theme="neon"] .liquid-card,
 html[data-theme="neon"] .modern-card,

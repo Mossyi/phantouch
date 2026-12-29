@@ -1497,6 +1497,30 @@ export class TavernStore {
   private archiveMutations = new Map<string, Promise<unknown>>();
   private sessionMirrorOwners = new Map<string, symbol>();
   private sessionMemoryCache = new Map<string, TavernStoredMessage[]>();
+  /** Wave 73: 单调会话/存档时间戳水位，防止快速连写或大对象卸载镜像后被 IDB updatedAt 守卫误拒 */
+  private lastSessionMonotonicAt = new Map<string, number>();
+  private lastArchiveMonotonicAt = new Map<string, number>();
+
+  private nextMonotonicSessionAt(cardId: string): number {
+    const floor = Math.max(
+      this.lastSessionMonotonicAt.get(cardId) || 0,
+      getLocalTavernSessionUpdatedAt(cardId),
+      getLocalTavernSessionDeletedAt(cardId),
+    );
+    const next = Math.max(Date.now(), floor + 1);
+    this.lastSessionMonotonicAt.set(cardId, next);
+    return next;
+  }
+
+  private nextMonotonicArchiveAt(cardId: string): number {
+    const floor = Math.max(
+      this.lastArchiveMonotonicAt.get(cardId) || 0,
+      getLocalTavernArchiveUpdatedAt(cardId),
+    );
+    const next = Math.max(Date.now(), floor + 1);
+    this.lastArchiveMonotonicAt.set(cardId, next);
+    return next;
+  }
   /** 引用+尾指征级去重：仅在同一数组未发生长度/尾部变更且上次保存未失败时复用 Promise，杜绝失败吞错与原地变更丢写 */
   private lastSavedSessionRef = new Map<string, {
     ref: unknown;
@@ -2547,14 +2571,17 @@ export class TavernStore {
     } catch {}
   }
 
-  private writeSessionMirror(cardId: string, serialized: string): boolean {
+  private writeSessionMirror(cardId: string, serialized: string, timestamp?: number): boolean {
     const key = tavernSessionUpdatedKey(cardId);
+    const resolvedTs = typeof timestamp === 'number' && Number.isFinite(timestamp)
+      ? timestamp
+      : this.nextMonotonicSessionAt(cardId);
     let previousTime: string | null = null;
     let wroteTime = false;
     try {
       // Reserve the small metadata entry before overwriting the previous conversation.
       previousTime = localStorage.getItem(key);
-      localStorage.setItem(key, String(Date.now()));
+      localStorage.setItem(key, String(resolvedTs));
       wroteTime = true;
       localStorage.setItem(`ycy_tavern_chat_${cardId}`, serialized);
     } catch {
@@ -2621,7 +2648,7 @@ export class TavernStore {
       }
       try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
     };
-    const saveRequestedAt = Date.now();
+    const saveRequestedAt = this.nextMonotonicSessionAt(safeCardId);
     const savePromise = (async (): Promise<boolean> => {
       try {
         if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
@@ -2634,7 +2661,7 @@ export class TavernStore {
             return true;
           }
         }
-        const localSaved = this.writeSessionMirror(safeCardId, serialized);
+        const localSaved = this.writeSessionMirror(safeCardId, serialized, saveRequestedAt);
         if (localSaved) this.sessionMemoryCache.set(safeCardId, normalized);
         const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized, serializedByteSize, saveRequestedAt);
         if (!isCurrent()) return localSaved || repositorySaved;
@@ -2688,7 +2715,7 @@ export class TavernStore {
     const markerKey = `ycy_tavern_session_idb_${id}`;
     const tsKey = tavernSessionUpdatedKey(id);
     const deletedKey = tavernSessionDeletedKey(id);
-    const timestamp = Math.max(Date.now(), getLocalTavernSessionUpdatedAt(id) + 1, getLocalTavernSessionDeletedAt(id) + 1);
+    const timestamp = this.nextMonotonicSessionAt(id);
     const stamped = stampBranchLibrary(id, library);
     const text = JSON.stringify(normalized);
     const branch = JSON.stringify(stamped);
@@ -2779,10 +2806,13 @@ export class TavernStore {
     }
   }
 
-  private saveChatArchivesLocal(cardId: string, archives: TavernChatArchive[]): boolean {
+  private saveChatArchivesLocal(cardId: string, archives: TavernChatArchive[], timestamp?: number): boolean {
+    const resolvedTs = typeof timestamp === 'number' && Number.isFinite(timestamp)
+      ? timestamp
+      : this.nextMonotonicArchiveAt(cardId);
     try {
       localStorage.setItem(`ycy_tavern_archives_${cardId}`, JSON.stringify(archives));
-      localStorage.setItem(tavernArchiveLibraryUpdatedKey(cardId), String(Date.now()));
+      localStorage.setItem(tavernArchiveLibraryUpdatedKey(cardId), String(resolvedTs));
       return true;
     } catch {
       return false;
@@ -2791,8 +2821,9 @@ export class TavernStore {
 
   private async persistChatArchivesAsync(safeCardId: string, archives: TavernChatArchive[], origin: TavernSyncOrigin = 'local'): Promise<boolean> {
     const serialized = JSON.stringify(archives);
+    const saveRequestedAt = this.nextMonotonicArchiveAt(safeCardId);
     if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
-      const repositorySaved = await saveTavernArchiveRecord(safeCardId, archives);
+      const repositorySaved = await saveTavernArchiveRecord(safeCardId, archives, saveRequestedAt);
       if (repositorySaved) {
         try {
           localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
@@ -2802,8 +2833,8 @@ export class TavernStore {
         return true;
       }
     }
-    const localSaved = this.saveChatArchivesLocal(safeCardId, archives);
-    const repositorySaved = await saveTavernArchiveRecord(safeCardId, archives);
+    const localSaved = this.saveChatArchivesLocal(safeCardId, archives, saveRequestedAt);
+    const repositorySaved = await saveTavernArchiveRecord(safeCardId, archives, saveRequestedAt);
     if (repositorySaved && !localSaved) {
       try {
         localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
@@ -2910,16 +2941,19 @@ export class TavernStore {
     const archive = this.createChatArchive(safeCardId, messages, kind, title, metadata);
     if (!archive) return null;
     const archives = [archive, ...this.getChatArchives(safeCardId)].slice(0, MAX_TAVERN_CHAT_ARCHIVES);
-    this.saveChatArchivesLocal(safeCardId, archives);
-    void saveTavernArchiveRecord(safeCardId, archives);
+    const ts = this.nextMonotonicArchiveAt(safeCardId);
+    this.saveChatArchivesLocal(safeCardId, archives, ts);
+    void saveTavernArchiveRecord(safeCardId, archives, ts);
     return archive;
   }
 
   private pickEvictableArchiveIndex(existing: readonly TavernChatArchive[]): number {
-    // 优先淘汰最旧的自动存档，其次分支存档、检查点，最后才淘汰最旧的手动存档，避免满额锁死编辑/分叉
-    for (const kind of ['auto', 'branch', 'checkpoint', 'save'] as const) {
-      for (let i = existing.length - 1; i >= 0; i -= 1) {
-        if (existing[i].kind === kind) return i;
+    // Wave 73: 优先保护置顶存档（pinned === true）；仅当全部槽位均已置顶时才兜底淘汰最旧项
+    for (const allowPinned of [false, true] as const) {
+      for (const kind of ['auto', 'branch', 'checkpoint', 'save'] as const) {
+        for (let i = existing.length - 1; i >= 0; i -= 1) {
+          if (existing[i].kind === kind && (allowPinned || !existing[i].pinned)) return i;
+        }
       }
     }
     return existing.length - 1;

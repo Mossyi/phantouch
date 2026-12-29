@@ -2104,11 +2104,24 @@ export const TavernStreamingBubble = React.memo(({
             <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-amber-300 align-middle" />
           </p>
         )}
+        {(elapsedSec >= 1 || Boolean(displayText)) && (() => {
+          const tok = displayText ? estimateTavernTokenCount(displayText) : 0;
+          const tps = elapsedSec >= 1 && tok > 0 ? (tok / elapsedSec).toFixed(1) : '';
+          return (
+            <div data-stream-telemetry="true" className="mt-1.5 flex items-center justify-end gap-1.5 font-mono text-[8.5px] text-amber-200/75">
+              {tok > 0 && <span>~{tok} tok</span>}
+              {tps && <span>· {tps} tok/s</span>}
+              {elapsedSec >= 1 && <span>· {elapsedSec}s</span>}
+            </div>
+          );
+        })()}
       </div>
     );
   }
 
   const isDocMode = chatDisplayMode === 'document';
+  const streamTokEstimate = displayText ? estimateTavernTokenCount(displayText) : 0;
+  const streamTokPerSec = elapsedSec >= 1 && streamTokEstimate > 0 ? (streamTokEstimate / elapsedSec).toFixed(1) : '';
   return (
     <div className={`flex justify-start gap-2${isDocMode ? ' w-full' : ''}${streamFadeIn ? ' tavern-stream-fade-in' : ''}`}>
       {!hideAvatar && !isDocMode && (
@@ -2145,6 +2158,13 @@ export const TavernStreamingBubble = React.memo(({
             />
             <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-pink-500 align-middle" />
           </p>
+        )}
+        {(elapsedSec >= 1 || streamTokEstimate > 0) && (
+          <div data-stream-telemetry="true" className="mt-1.5 flex items-center justify-end gap-1.5 font-mono text-[8.5px] text-slate-400">
+            {streamTokEstimate > 0 && <span>~{streamTokEstimate} tok</span>}
+            {streamTokPerSec && <span>· {streamTokPerSec} tok/s</span>}
+            {elapsedSec >= 1 && <span>· {elapsedSec}s</span>}
+          </div>
         )}
       </div>
     </div>

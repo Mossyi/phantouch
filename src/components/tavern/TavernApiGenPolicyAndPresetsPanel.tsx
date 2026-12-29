@@ -5,6 +5,7 @@ import type {
   TavernSendOnEnterMode,
 } from '../../core/tavern/tavernGeneration';
 import { ST_OFFICIAL_SAMPLER_PRESETS, ST_OFFICIAL_SYSPROMPT_PRESETS } from '../../core/tavern/tavernOfficialPresets';
+import { TAVERN_MEMORY_SUMMARY_STYLES, type TavernMemorySummaryStyleId } from '../../core/tavern/tavernMemorySummaryStyles';
 import { HapticEngine } from '../../core/platform/hapticEngine';
 import {
   loadTavernJailbreakConfig,
@@ -174,6 +175,72 @@ export const TavernApiGenPolicyAndPresetsPanel: React.FC<TavernApiGenPolicyAndPr
               <option value="custom">自定义起止分隔符</option>
             </select>
           </label>
+        </div>
+        {generationConfig.reasoningTemplateId === 'custom' && (
+          <div data-testid="custom-reasoning-delimiters" className="grid grid-cols-1 gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-2 sm:grid-cols-2">
+            <label className="text-[10px] font-semibold text-slate-600">
+              自定义思考开始标签 (reasoningPrefix)
+              <input
+                type="text"
+                value={generationConfig.reasoningPrefix || ''}
+                onChange={(event) => setGenerationConfig((prev) => ({
+                  ...prev,
+                  reasoningPrefix: event.target.value.slice(0, 64) || undefined,
+                }))}
+                maxLength={64}
+                placeholder="例如 <thought> 或 【思考】"
+                className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+              />
+            </label>
+            <label className="text-[10px] font-semibold text-slate-600">
+              自定义思考结束标签 (reasoningSuffix)
+              <input
+                type="text"
+                value={generationConfig.reasoningSuffix || ''}
+                onChange={(event) => setGenerationConfig((prev) => ({
+                  ...prev,
+                  reasoningSuffix: event.target.value.slice(0, 64) || undefined,
+                }))}
+                maxLength={64}
+                placeholder="例如 </thought> 或 【/思考】"
+                className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+              />
+            </label>
+          </div>
+        )}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="text-[10px] font-semibold text-slate-600">
+            全局长期记忆总结默认风格
+            <select
+              value={generationConfig.memorySummaryStyle || 'chronicle'}
+              onChange={(event) => setGenerationConfig((prev) => ({
+                ...prev,
+                memorySummaryStyle: event.target.value as TavernMemorySummaryStyleId,
+              }))}
+              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+            >
+              {TAVERN_MEMORY_SUMMARY_STYLES.map((style) => (
+                <option key={style.id} value={style.id}>{style.badge} {style.label}</option>
+              ))}
+              <option value="custom">✏️ 自定义全局总结指令</option>
+            </select>
+          </label>
+          {generationConfig.memorySummaryStyle === 'custom' && (
+            <label className="text-[10px] font-semibold text-slate-600">
+              自定义全局总结提示词
+              <input
+                type="text"
+                value={generationConfig.customMemorySummaryPrompt || ''}
+                onChange={(event) => setGenerationConfig((prev) => ({
+                  ...prev,
+                  customMemorySummaryPrompt: event.target.value.slice(0, 1200) || undefined,
+                }))}
+                maxLength={1200}
+                placeholder="如：按时间、地点、好感变化和道具清单四段输出摘要"
+                className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+              />
+            </label>
+          )}
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <label className="text-[10px] font-semibold text-slate-600">

@@ -9,17 +9,7 @@ import { TAVERN_CARDS_CHANGED_EVENT, TavernStore, renameOrMergeTavernCardTag } f
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { TavernCardParser, cloneTavernCharacterCard, parsePixelTavernPluginJson, type PixelTavernPluginBundle } from '../../core/tavern/tavernCardParser';
 import { TavernCharacterCard, TavernEmotionKey } from '../../core/tavern/tavernTypes';
-import {
-  batchApplyTagToCards,
-  groupCardsIntoTagFolders,
-  loadTavernTagStyles,
-  saveTavernTagStyle,
-  setTavernTagFolderType,
-  TAVERN_TAG_COLOR_CLASSES,
-  type TavernTagColorKey,
-  type TavernTagFolderType,
-  type TavernTagStyleMap,
-} from '../../core/tavern/tavernTagManager';
+import { batchApplyTagToCards, groupCardsIntoTagFolders, loadTavernTagStyles, TAVERN_TAG_COLOR_CLASSES, type TavernTagStyleMap } from '../../core/tavern/tavernTagManager';
 import {
   findDuplicateTavernCard,
 } from '../../core/tavern/tavernCardMerge';
@@ -41,39 +31,10 @@ import {
   type TavernTrashedCardEntry,
 } from '../../core/tavern/tavernCardTrash';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
-import {
-  TAVERN_WORLDBOOKS_CHANGED_EVENT,
-  TavernWorldbook,
-  createTavernWorldbook,
-  importAndBindWorldbooksToCard,
-  importTavernWorldbooks,
-  loadTavernWorldbooks,
-  saveTavernWorldbooks,
-  syncCardEmbeddedWorldbook,
-  unbindOrRemoveWorldbooksForCard,
-} from '../../core/tavern/tavernWorldbooks';
-import {
-  importStRegexScripts,
-  loadGlobalStRegexScripts,
-  saveGlobalStRegexScripts,
-  type SillyTavernRegexScript,
-} from '../../core/tavern/tavernRegexScripts';
-import {
-  importTavernJailbreakJson,
-  loadTavernJailbreakConfig,
-  saveTavernJailbreakConfig,
-} from '../../core/tavern/tavernJailbreak';
-import {
-  MAX_QUICK_REPLY_SETS,
-  loadTavernQuickReplySets,
-  saveTavernQuickReplySets,
-} from '../../core/tavern/tavernQuickReplies';
-import {
-  addCardCustomExpressionSprite,
-  CANONICAL_TAVERN_EMOTIONS,
-  loadCardCustomExpressions,
-  type TavernCardCustomExpressionsMap,
-} from '../../core/tavern/tavernEmotions';
+import { TAVERN_WORLDBOOKS_CHANGED_EVENT, TavernWorldbook, createTavernWorldbook, importAndBindWorldbooksToCard, importTavernWorldbooks, loadTavernWorldbooks, saveTavernWorldbooks, syncCardEmbeddedWorldbook } from '../../core/tavern/tavernWorldbooks';
+import type { SillyTavernRegexScript } from '../../core/tavern/tavernRegexScripts';
+import { loadTavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
+import { addCardCustomExpressionSprite, loadCardCustomExpressions, type TavernCardCustomExpressionsMap } from '../../core/tavern/tavernEmotions';
 import { createStoredWallpaper, createStoredSprite } from '../../core/tavern/tavernImageStorage';
 import { loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
 import { getTavernTtsVoiceOptions } from '../../core/tavern/tavernVoice';
@@ -87,7 +48,7 @@ const TavernCardBulkToolbar = lazy(() =>
 );
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
-import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2, History } from 'lucide-react';
+import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Pencil, Plus, Image as ImageIcon, Check, Search, Star, FileImage, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2, History } from 'lucide-react';
 import { fetchCharacterCardFromUrl } from '../../core/tavern/tavernCardUrlImport';
 import {
   buildRecentTavernChatsAsync,
@@ -1466,123 +1427,29 @@ export const TavernCardsTab: React.FC<Props> = ({
     onSelectCard(savedCard);
   };
 
-  const handleImportCardPixelPresets = (event: React.MouseEvent, card: TavernCharacterCard) => {
+  const handleImportCardPixelPresets = async (event: React.MouseEvent, card: TavernCharacterCard) => {
     event.stopPropagation();
-    const presets = card.pixelTavernPresets;
-    if (!presets?.length) return;
-    let config = loadTavernJailbreakConfig();
-    let importedCount = 0;
-    for (const preset of presets) {
-      const payload = {
-        name: `${card.name} · ${preset.name}`.slice(0, 64),
-        model: preset.model,
-        temperature: preset.temperature,
-        top_p: preset.topP,
-        max_tokens: preset.maxTokens,
-        frequency_penalty: preset.frequencyPenalty,
-        presence_penalty: preset.presencePenalty,
-        post_history_instructions: preset.postHistoryInstructions,
-        prompts: preset.prompts?.length
-          ? preset.prompts
-          : (preset.systemPrompt
-            ? [{ identifier: 'pixel_sys', name: '角色设定指令', role: 'system', content: preset.systemPrompt, enabled: true }]
-            : []),
-      };
-      const res = importTavernJailbreakJson(config, JSON.stringify(payload), payload.name);
-      if (res.importedCount > 0) {
-        config = res.config;
-        importedCount += res.importedCount;
-      }
-    }
+    if (!card.pixelTavernPresets?.length) return;
+    const { importCardEmbeddedPresetsRuntime } = await import('./tavernCardsImportRuntime');
+    const importedCount = importCardEmbeddedPresetsRuntime(card);
     if (importedCount > 0) {
-      saveTavernJailbreakConfig(config);
       showNotice(`已将 ${importedCount} 套像素随卡预设导入至「破限与编排」预设库`);
     } else {
       showNotice('预设库已满或随卡预设内容为空');
     }
   };
 
-  const applyCompanionResources = (params: {
+  const applyCompanionResources = async (params: {
     regexScripts?: SillyTavernRegexScript[];
+    rawRegexPayload?: unknown;
     presetJsons?: Array<{ name: string; jsonText: string }>;
     pixelPlugins?: PixelTavernPluginBundle[];
     cardId?: string;
-  }): { regexCount: number; presetCount: number; pluginActionCount: number; pluginBookEntries: number } => {
-    let regexCount = 0;
-    let presetCount = 0;
-    let pluginActionCount = 0;
-    let pluginBookEntries = 0;
-
-    if (params.regexScripts?.length) {
-      const existing = loadGlobalStRegexScripts();
-      const existingIds = new Set(existing.map((s) => s.id));
-      const toAdd = params.regexScripts.map((s, idx) => ({
-        ...s,
-        id: existingIds.has(s.id) ? `${s.id}_${Date.now().toString(36)}_${idx}` : s.id,
-        ...(params.cardId ? { cardId: params.cardId } : {}),
-      }));
-      saveGlobalStRegexScripts([...toAdd, ...existing]);
-      regexCount = toAdd.length;
-    }
-
-    if (params.presetJsons?.length) {
-      let config = loadTavernJailbreakConfig();
-      for (const item of params.presetJsons) {
-        const res = importTavernJailbreakJson(config, item.jsonText, item.name);
-        if (res.importedCount > 0) {
-          config = res.config;
-          presetCount += res.importedCount;
-        }
-      }
-      if (presetCount > 0) saveTavernJailbreakConfig(config);
-    }
-
-    if (params.pixelPlugins?.length) {
-      const existingQr = loadTavernQuickReplySets();
-      const nextQr = [...existingQr];
-      const pluginBooks: TavernWorldbook[] = [];
-      for (const plugin of params.pixelPlugins) {
-        if (plugin.actions.length > 0 && nextQr.length < MAX_QUICK_REPLY_SETS) {
-          nextQr.unshift({
-            id: `pxqr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-            name: plugin.name.slice(0, 60),
-            enabled: true,
-            ...(params.cardId ? { boundCardIds: [params.cardId] } : {}),
-            items: plugin.actions.map((act) => ({
-              id: act.id,
-              label: act.label,
-              message: act.message,
-              ...(act.preventAutoExecute ? { preventAutoExecute: true } : {}),
-            })),
-            updatedAt: Date.now(),
-          });
-          pluginActionCount += plugin.actions.length;
-        }
-        if (plugin.prompt) {
-          const imported = importTavernWorldbooks({
-            name: `插件 · ${plugin.name}`,
-            description: plugin.description || '像素酒馆声明式插件提示词',
-            entries: [{
-              id: 0,
-              comment: plugin.name,
-              constant: true,
-              enabled: true,
-              position: 'after_char',
-              content: plugin.prompt,
-            }],
-          });
-          pluginBooks.push(...imported);
-        }
-      }
-      if (pluginActionCount > 0) saveTavernQuickReplySets(nextQr);
-      if (pluginBooks.length > 0) {
-        const bound = importAndBindWorldbooksToCard(pluginBooks, params.cardId);
-        pluginBookEntries = bound.added.reduce((sum, b) => sum + b.entries.length, 0);
-        setWorldbooks(loadTavernWorldbooks());
-      }
-    }
-
-    return { regexCount, presetCount, pluginActionCount, pluginBookEntries };
+  }) => {
+    const { applyCompanionResourcesRuntime } = await import('./tavernCardsImportRuntime');
+    const res = applyCompanionResourcesRuntime(params);
+    if (res.worldbooksChanged) setWorldbooks(loadTavernWorldbooks());
+    return res;
   };
 
   const commitImportedCard = async (
@@ -1751,7 +1618,7 @@ export const TavernCardsTab: React.FC<Props> = ({
         }
         const plugin = parsePixelTavernPluginJson(parsedObj);
         if (plugin) {
-          const stats = applyCompanionResources({ pixelPlugins: [plugin] });
+          const stats = await applyCompanionResources({ pixelPlugins: [plugin] });
           showNotice(`已导入像素酒馆插件【${plugin.name}】（快捷指令 ${stats.pluginActionCount} 个${stats.pluginBookEntries ? ` · 提示词条目 ${stats.pluginBookEntries} 条` : ''}）`);
           setPastedJsonText('');
           setShowJsonPaste(false);
@@ -1762,10 +1629,9 @@ export const TavernCardsTab: React.FC<Props> = ({
           ? parsedObj.length > 0 && parsedObj.every((item) => Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).findRegex === 'string'))
           : Boolean(typeof parsedObj === 'object' && typeof (parsedObj as Record<string, unknown>).findRegex === 'string');
         if (isRegexPayload) {
-          const scripts = importStRegexScripts(parsedObj);
-          if (scripts.length > 0) {
-            applyCompanionResources({ regexScripts: scripts });
-            showNotice(`检测到 SillyTavern 正则脚本，已导入全局正则库（${scripts.length} 条）`);
+          const stats = await applyCompanionResources({ rawRegexPayload: parsedObj });
+          if (stats.regexCount > 0) {
+            showNotice(`检测到 SillyTavern 正则脚本，已导入全局正则库（${stats.regexCount} 条）`);
             setPastedJsonText('');
             setShowJsonPaste(false);
             return;
@@ -1775,7 +1641,7 @@ export const TavernCardsTab: React.FC<Props> = ({
         if (typeof parsedObj === 'object' && !Array.isArray(parsedObj)) {
           const rec = parsedObj as Record<string, unknown>;
           if (Array.isArray(rec.prompts) || Array.isArray(rec.promptTemplate) || Array.isArray(rec.presets)) {
-            const stats = applyCompanionResources({ presetJsons: [{ name: String(rec.name || '粘贴预设'), jsonText: candidate }] });
+            const stats = await applyCompanionResources({ presetJsons: [{ name: String(rec.name || '粘贴预设'), jsonText: candidate }] });
             if (stats.presetCount > 0) {
               showNotice(`检测到预设 JSON，已导入至「破限与编排」预设库（${stats.presetCount} 套）`);
               setPastedJsonText('');
@@ -1849,6 +1715,7 @@ export const TavernCardsTab: React.FC<Props> = ({
               saveTavernWorldbooks([wb, ...curBooks]);
             }
             if (mod.regexScripts.length > 0) {
+              const { importStRegexScripts, loadGlobalStRegexScripts, saveGlobalStRegexScripts } = await import('../../core/tavern/tavernRegexScripts');
               const existingRx = loadGlobalStRegexScripts();
               const importedRx = importStRegexScripts(mod.regexScripts);
               saveGlobalStRegexScripts([...existingRx, ...importedRx]);
@@ -1905,6 +1772,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                 (Array.isArray(parsedObj) && parsedObj.length > 0 && parsedObj.every((item) => Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).findRegex === 'string')))
                 || (parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj) && typeof (parsedObj as Record<string, unknown>).findRegex === 'string')
               ) {
+                const { importStRegexScripts } = await import('../../core/tavern/tavernRegexScripts');
                 companionRegex.push(...importStRegexScripts(parsedObj));
               } else if (
                 parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj)
@@ -1948,7 +1816,7 @@ export const TavernCardsTab: React.FC<Props> = ({
           }
         }
         if (importedCount > 0) {
-          const companionStats = applyCompanionResources({
+          const companionStats = await applyCompanionResources({
             regexScripts: parsedCards.length > 1 ? companionRegex : [],
             presetJsons: companionPresets,
             pixelPlugins: companionPlugins,
@@ -1977,7 +1845,7 @@ export const TavernCardsTab: React.FC<Props> = ({
           addedBooks = result.added.length;
           totalEntries = result.added.reduce((sum, item) => sum + item.entries.length, 0);
         }
-        const stats = applyCompanionResources({
+        const stats = await applyCompanionResources({
           regexScripts: companionRegex,
           presetJsons: companionPresets,
           pixelPlugins: companionPlugins,

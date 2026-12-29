@@ -151,7 +151,7 @@ test('Wave 26 #4, #8, #9, #10 UI & build contract checks + strict zero forbidden
   const msgItem = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   const apiTab = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   const extPanel = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernExtensionsPanel.tsx'), 'utf8');
-  const cardsTab = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardManagementBars.tsx'), 'utf8'));
+  const cardsTab = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardStudioAdvancedSteps.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardManagementBars.tsx'), 'utf8'));
   const viteCfg = fs.readFileSync(path.resolve(ROOT, 'vite.config.ts'), 'utf8');
   const audioPlayer = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernAudioPlayer.tsx'), 'utf8');
 

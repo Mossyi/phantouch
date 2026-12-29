@@ -7,6 +7,7 @@ import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tave
 import type { TavernDiagnosticReport } from '../../core/tavern/tavernDiagnostics';
 import { normalizeTavernMessages, type TavernChatArchive, type TavernStoredMessage } from '../../core/tavern/tavernData';
 import { normalizeBranchLibrary, type TavernBranchLibrary } from '../../core/tavern/tavernBranchMemory';
+import { immersiveBodyText } from '../../core/tavern/immersiveEnvelope';
 import { sanitizeTavernVisibleContent } from '../../core/tavern/tavernTextSanitizer';
 import type { LLMConfig } from '../../types';
 import type {
@@ -310,4 +311,86 @@ export const downloadTavernSceneCardAsync = async (url: string, cardName: string
   anchor.remove();
   if (revokeUrl) window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
   return '图片下载已开始';
+};
+
+const wrapCanvasText = (
+  context: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines: number,
+) => {
+  const characters = [...text.replace(/\s+/g, ' ').trim()];
+  let line = '';
+  let lineIndex = 0;
+  for (const character of characters) {
+    const candidate = line + character;
+    if (context.measureText(candidate).width > maxWidth && line) {
+      context.fillText(line, x, y + lineIndex * lineHeight);
+      line = character;
+      lineIndex += 1;
+      if (lineIndex >= maxLines) return;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line && lineIndex < maxLines) context.fillText(line, x, y + lineIndex * lineHeight);
+};
+
+/**
+ * Wave 73: 本地 Canvas 剧情图卡渲染器（从 TavernChatTab 抽离按需动态加载）。
+ */
+export const createLocalSceneCardRuntime = (
+  card: TavernCharacterCard,
+  messages: ReadonlyArray<{ role: string; content: string }>,
+  selectedScene?: string,
+): string => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 768;
+  canvas.height = 960;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('当前设备无法创建剧情图卡');
+  const seed = [...card.name].reduce((sum, character) => sum + character.charCodeAt(0), 0);
+  const hue = seed % 360;
+  const gradient = context.createLinearGradient(0, 0, 768, 960);
+  gradient.addColorStop(0, `hsl(${hue} 55% 16%)`);
+  gradient.addColorStop(0.55, `hsl(${(hue + 45) % 360} 48% 10%)`);
+  gradient.addColorStop(1, '#070812');
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.globalAlpha = 0.18;
+  for (let index = 0; index < 16; index += 1) {
+    const radius = 28 + ((seed + index * 31) % 120);
+    context.beginPath();
+    context.arc((seed * (index + 3) * 17) % 768, (index * 113 + seed) % 960, radius, 0, Math.PI * 2);
+    context.strokeStyle = index % 2 ? '#fb7185' : '#67e8f9';
+    context.lineWidth = 2;
+    context.stroke();
+  }
+  context.globalAlpha = 1;
+  context.fillStyle = 'rgba(8,10,22,0.74)';
+  context.fillRect(54, 74, 660, 812);
+  context.strokeStyle = 'rgba(251,113,133,0.72)';
+  context.lineWidth = 3;
+  context.strokeRect(54, 74, 660, 812);
+  context.fillStyle = '#fda4af';
+  context.font = '700 24px serif';
+  context.fillText('TAVERN SCENE', 92, 132);
+  context.fillStyle = '#ffffff';
+  context.font = '700 52px serif';
+  wrapCanvasText(context, card.name, 92, 214, 580, 64, 2);
+  context.fillStyle = '#a5f3fc';
+  context.font = '500 22px serif';
+  wrapCanvasText(context, card.scenario || '魅魔酒馆剧情', 92, 340, 580, 34, 3);
+  const latestScene = selectedScene || [...messages].reverse().find((message) => message.role === 'assistant')?.content
+    || card.firstMessage;
+  context.fillStyle = '#e2e8f0';
+  context.font = '400 28px serif';
+  wrapCanvasText(context, immersiveBodyText(latestScene).slice(0, 520), 92, 500, 580, 44, 7);
+  context.fillStyle = '#94a3b8';
+  context.font = '500 18px sans-serif';
+  context.fillText(`役次元魅魔酒馆 · ${new Date().toLocaleString('zh-CN')}`, 92, 842);
+  return canvas.toDataURL('image/jpeg', 0.78);
 };

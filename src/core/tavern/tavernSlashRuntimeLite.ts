@@ -86,8 +86,9 @@ export const consumeEphemeralTavernPromptInjections = (sessionKey: string): numb
 };
 
 export const KNOWN_STSCRIPT_COMMANDS = new Set([
-  'roll', 'setvar', 'getvar', 'delvar', 'addvar', 'incvar', 'decvar', 'flushvar',
-  'setglobalvar', 'getglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'flushglobalvar', 'let', 'var',
+  'roll', 'setvar', 'getvar', 'delvar', 'addvar', 'subvar', 'mulvar', 'divvar', 'incvar', 'decvar', 'flushvar',
+  'setglobalvar', 'getglobalvar', 'delglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'flushglobalvar', 'let', 'var',
+  'max-tokens', 'rename',
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'sort', 'unique', 'slice', 'reverse', 'preset-list', 'world-list', 'profile-list', 'hotkeys', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',

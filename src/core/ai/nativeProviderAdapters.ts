@@ -10,7 +10,7 @@ export type LlmReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' 
 export type LlmFinishReason = 'stop' | 'length' | 'content_filter' | 'tool_calls';
 
 export const isClaude5SamplingLockedModel = (model?: string): boolean =>
-  /claude-(?:fable|opus-5|sonnet-5|haiku-5)/i.test(String(model || '').trim());
+  /claude-(?:opus-4-7|fable|opus-5|sonnet-5|haiku-5)/i.test(String(model || '').trim());
 
 export const parseRetryAfterHeaderMs = (headers?: Headers | null): number | undefined => {
   const raw = headers?.get?.('retry-after')?.trim();
@@ -907,9 +907,9 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     );
   const thinkingActive = thinkingBudget > 0 || useAdaptiveThinking;
 
-  // ST 1.19 `fixThinkingPrefill`：Anthropic 开启思考模式时拒绝末尾 Assistant Prefill。
+  // ST 1.19–1.20 `fixThinkingPrefill`：Anthropic 开启思考模式及 Claude 4.6/4.7/5（含非思考模式）均拒绝末尾 Assistant Prefill。
   // 短预填安全转为末尾引导；长历史 assistant 回复（如续写/开场白后继续）保留原轮次并追加 user 续写指示，避免删掉或截断 600 字之外的正文。
-  if (thinkingActive && rawTurns.length > 0 && rawTurns[rawTurns.length - 1].role === 'assistant') {
+  if ((thinkingActive || isAdaptiveClaude) && rawTurns.length > 0 && rawTurns[rawTurns.length - 1].role === 'assistant') {
     const lastTurn = rawTurns[rawTurns.length - 1];
     const lastText = lastTurn.content
       .filter((b: any) => b?.type === 'text' && typeof b.text === 'string')
@@ -960,7 +960,7 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
   const adaptiveEffort = params.reasoningEffort === 'minimal'
     ? 'low'
     : params.reasoningEffort === 'xhigh'
-      ? 'max'
+      ? (isOpus47 ? 'xhigh' : 'max')
       : (params.reasoningEffort || (isOpus47 && rawThinkingBudget > 0 ? 'high' : undefined));
   const includeEffortOutputConfig = isEffortSupportedClaude && Boolean(adaptiveEffort && adaptiveEffort !== 'none');
   const safeAnthropicCustomBody = params.customBody && typeof params.customBody === 'object' && !Array.isArray(params.customBody)
@@ -988,7 +988,7 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
         }
       : useAdaptiveThinking
         ? {
-            thinking: { type: 'adaptive' },
+            thinking: isOpus47 ? { type: 'adaptive', display: 'summarized' } : { type: 'adaptive' },
             output_config: { effort: adaptiveEffort },
           }
         : isSamplingLockedClaude5
@@ -1132,6 +1132,17 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
           const parsed = parseDataUrlImage(url);
           if (parsed) {
             parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+          } else if (/^https:\/\//i.test(url.trim())) {
+            const cleanUrl = url.trim();
+            const extMatch = /\.([a-z0-9]{3,4})(?:[?#]|$)/i.exec(cleanUrl)?.[1]?.toLowerCase();
+            const mimeType = extMatch === 'png'
+              ? 'image/png'
+              : extMatch === 'webp'
+                ? 'image/webp'
+                : extMatch === 'gif'
+                  ? 'image/gif'
+                  : 'image/jpeg';
+            parts.push({ fileData: { mimeType, fileUri: cleanUrl } });
           }
         }
       } else if (part?.type === 'input_audio' && part?.input_audio?.data) {
@@ -1261,7 +1272,7 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
       : {}),
     ...(typeof params.seed === 'number' ? { seed: params.seed } : {}),
     maxOutputTokens: effectiveMaxOutputTokens,
-    ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 4) } : {}),
+    ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 5) } : {}),
     ...(params.requestInlineImages === true ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
     ...(params.requestInlineImages === true && params.requestImageAspectRatio
       ? { imageConfig: { aspectRatio: params.requestImageAspectRatio } }
@@ -1275,18 +1286,26 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
           : {}),
   };
 
-  if (isGemini3 && params.reasoningEffort && params.reasoningEffort !== 'none') {
+  if (isGemini3 && params.reasoningEffort) {
     const isGemini3Pro = /gemini-(?:[3-9]|\d{2,})(?:\.\d+)?-pro/i.test(params.model || '');
-    const normalizedEffort = (params.reasoningEffort === 'xhigh' || params.reasoningEffort === 'max')
-      ? 'high'
-      : params.reasoningEffort;
-    const level = isGemini3Pro
-      ? (normalizedEffort === 'minimal' ? 'low' : normalizedEffort === 'medium' ? 'high' : normalizedEffort)
-      : normalizedEffort;
-    generationConfig.thinkingConfig = {
-      thinkingLevel: level,
-      includeThoughts: true,
-    };
+    const isGemini31Pro = /gemini-(?:3\.[1-9]|[4-9]|\d{2,})(?:\.\d+)?-pro/i.test(params.model || '');
+    if (params.reasoningEffort === 'none') {
+      // Wave 73: Gemini 3 Flash 默认 HIGH 思考，显式关闭时发送 minimal（Pro 为 low）避免浪费思考 Token
+      generationConfig.thinkingConfig = {
+        thinkingLevel: isGemini3Pro ? 'low' : 'minimal',
+      };
+    } else {
+      const normalizedEffort = (params.reasoningEffort === 'xhigh' || params.reasoningEffort === 'max')
+        ? 'high'
+        : params.reasoningEffort;
+      const level = isGemini3Pro
+        ? (normalizedEffort === 'minimal' ? 'low' : (normalizedEffort === 'medium' && !isGemini31Pro ? 'high' : normalizedEffort))
+        : normalizedEffort;
+      generationConfig.thinkingConfig = {
+        thinkingLevel: level,
+        includeThoughts: true,
+      };
+    }
   } else if (geminiThinkingBudget !== undefined) {
     generationConfig.thinkingConfig = {
       thinkingBudget: geminiThinkingBudget,

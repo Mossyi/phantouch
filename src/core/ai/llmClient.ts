@@ -172,10 +172,11 @@ export const resolveOpenAiReasoningEffortForModel = (
   if (/(?:^|\/\/)(?:api\.)?x\.ai\b/i.test(rawUrl) && /(?:^|\/)grok-4(?:[-_.]|$)/i.test(trimmedModel)) {
     return undefined;
   }
-  // Wave 71: DeepSeek / 智谱 BigModel / 阿里云 DashScope Qwen3 使用专用思考字段而非 reasoning_effort
+  // Wave 71 + 73: DeepSeek / 智谱 BigModel / 阿里云 DashScope Qwen3 / Moonshot Kimi 使用专用思考字段而非 reasoning_effort
   if (/(?:^|\/\/)api\.deepseek\.com\b/i.test(rawUrl)) return undefined;
   if (/(?:^|\/\/)open\.bigmodel\.cn\b/i.test(rawUrl) && /glm-(?:4\.[5-9]|[5-9])/i.test(trimmedModel)) return undefined;
   if (/(?:^|\/\/)dashscope(?:-[a-z]+)?\.aliyuncs\.com\b/i.test(rawUrl) && /qwen-?3|qwq/i.test(trimmedModel)) return undefined;
+  if (/(?:^|\/\/)api\.moonshot\.(?:cn|ai)\b/i.test(rawUrl)) return undefined;
   const isOfficialOpenAi = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
   if (!isOfficialOpenAi || reasoningEffort !== 'max') return reasoningEffort;
   const gptMajor = /^(?:openai\/)?gpt-(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(trimmedModel)?.[1];
@@ -266,8 +267,9 @@ const extractOpenAiTextContent = (content: unknown): string | undefined => {
   return parts.length > 0 ? parts.join('') : undefined;
 };
 
-export const normalizeStopStrings = (value: unknown): string[] => {
+export const normalizeStopStrings = (value: unknown, maxCount = 16): string[] => {
   if (!Array.isArray(value)) return [];
+  const cap = Math.max(1, Math.min(32, Math.round(maxCount)));
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of value) {
@@ -276,7 +278,7 @@ export const normalizeStopStrings = (value: unknown): string[] => {
     if (!bounded || seen.has(bounded)) continue;
     seen.add(bounded);
     out.push(bounded);
-    if (out.length >= 4) break;
+    if (out.length >= cap) break;
   }
   return out;
 };
@@ -553,9 +555,10 @@ export const buildAdvancedOpenAiSamplerBody = (
   const isMistral = /(?:^|\/\/)(?:api\.)?mistral\.ai\b/i.test(baseUrl);
   const isDeepSeekOfficial = /(?:^|\/\/)api\.deepseek\.com\b/i.test(baseUrl);
   const isZhipuBigModel = /(?:^|\/\/)open\.bigmodel\.cn\b/i.test(baseUrl) && /glm-(?:4\.[5-9]|[5-9])/i.test(effectiveModel || '');
+  const isMoonshotThinking = /(?:^|\/\/)api\.moonshot\.(?:cn|ai)\b/i.test(baseUrl) && /kimi-k2(?:\.5|-thinking)/i.test(effectiveModel || '');
   const isDashScopeQwenThinking = /(?:^|\/\/)dashscope(?:-[a-z]+)?\.aliyuncs\.com\b/i.test(baseUrl) && /qwen-?3|qwq/i.test(effectiveModel || '');
   const providerThinkingExtras: Record<string, unknown> = {};
-  if ((isDeepSeekOfficial || isZhipuBigModel) && gen.reasoningEffort) {
+  if ((isDeepSeekOfficial || isZhipuBigModel || isMoonshotThinking) && gen.reasoningEffort) {
     providerThinkingExtras.thinking = { type: gen.reasoningEffort === 'none' ? 'disabled' : 'enabled' };
   } else if (isDashScopeQwenThinking && gen.reasoningEffort) {
     providerThinkingExtras.enable_thinking = gen.reasoningEffort !== 'none';
@@ -662,10 +665,17 @@ interface CompatibleAssistantMessage {
   inlineImages?: string[];
 }
 
-export const normalizeLlmRequestTemperature = (model: unknown, value: unknown): number => {
+export const normalizeLlmRequestTemperature = (
+  model: unknown,
+  value: unknown,
+  reasoningEffort?: LlmReasoningEffort,
+): number => {
   const parsed = Number(value);
   const temperature = Number.isFinite(parsed) ? parsed : 0.7;
   const modelId = String(model || '').trim();
+  if (/^(?:moonshot\/)?kimi-k2\.5(?:$|[-_.])/i.test(modelId)) {
+    return reasoningEffort === 'none' ? 0.6 : 1.0;
+  }
   if (/^minimax-m3(?:$|[-_.])/i.test(modelId)) {
     return Math.max(0.01, Math.min(1, temperature));
   }
@@ -2118,9 +2128,11 @@ export class LLMClient {
     let includeLogprobs = !useResponsesApi && !compiledInstruct && !isDeepSeekReasoner && this.generation.enableLogprobs === true;
     let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true && (!useResponsesApi || !isArkPlanResponses);
     let includeInlineImages = !useResponsesApi && !compiledInstruct && this.generation.requestInlineImages === true;
+    let includeReasoningSummary = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
     let swappedMaxCompletionTokens = false;
     let droppedTemperature = false;
     let droppedVerbosity = false;
+    let droppedReasoningSummary = false;
     let droppedPenalty = false;
     let droppedStop = false;
     let droppedTopP = false;
@@ -2158,7 +2170,7 @@ export class LLMClient {
       const responsesReasoning = resolvedRespEffort
         ? {
             effort: resolvedRespEffort,
-            ...(isOfficialOpenAiResp ? { summary: 'auto' } : {}),
+            ...(includeReasoningSummary ? { summary: 'auto' } : {}),
           }
         : undefined;
       const baseRawBody: Record<string, unknown> = useResponsesApi
@@ -2169,7 +2181,7 @@ export class LLMClient {
             // Wave 68: OpenAI 官方 Responses API 默认关闭服务端 30 天留存保护隐私（允许 customBody 显式覆写）
             ...(isOfficialOpenAiResp ? { store: false } : {}),
             ...(isOfficialOpenAiResp && this.generation.openAiServiceTier ? { service_tier: this.generation.openAiServiceTier } : {}),
-            ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
+            ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature, this.generation.reasoningEffort) } : {}),
             ...(includeTopP ? { top_p: this.generation.topP } : {}),
             ...(responsesReasoning ? { reasoning: responsesReasoning } : {}),
             ...(isOfficialOpenAiResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
@@ -2188,7 +2200,7 @@ export class LLMClient {
               ...extraBody,
               model: this.config.model || 'deepseek-chat',
               prompt: compiledInstruct.prompt,
-              temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+              temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature, this.generation.reasoningEffort),
               ...(includeTopP ? { top_p: this.generation.topP } : {}),
               max_tokens: this.generation.maxTokens,
               ...penalties,
@@ -2202,7 +2214,7 @@ export class LLMClient {
               model: this.config.model || 'deepseek-chat',
               messages: wireMessages,
               ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
-              ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
+              ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature, this.generation.reasoningEffort) } : {}),
               ...(includeTopP ? { top_p: this.generation.topP } : {}),
               ...(useMaxCompletionTokens
                 ? { max_completion_tokens: this.generation.maxTokens }
@@ -2240,6 +2252,11 @@ export class LLMClient {
         if (!droppedWebSearch && includeWebSearch && isBadRequest && /web_search/i.test(responseText)) {
           includeWebSearch = false;
           droppedWebSearch = true;
+          retried = true;
+        }
+        if (!droppedReasoningSummary && includeReasoningSummary && isBadRequest && /reasoning.*summary|verified|organization must be verified/i.test(responseText)) {
+          includeReasoningSummary = false;
+          droppedReasoningSummary = true;
           retried = true;
         }
         if (!retried) break;
@@ -2624,7 +2641,7 @@ export class LLMClient {
             ...extraBody,
             model: this.config.model || 'deepseek-chat',
             prompt: compiledInstruct.prompt,
-            temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+            temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature, this.generation.reasoningEffort),
             ...(includeTopP ? { top_p: this.generation.topP } : {}),
             max_tokens: this.generation.maxTokens,
             ...penalties,
@@ -2637,7 +2654,7 @@ export class LLMClient {
             ...(includeInlineImages ? { modalities: ['text', 'image'] } : {}),
             model: this.config.model || 'deepseek-chat',
             messages: wireMessages,
-            ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
+            ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature, this.generation.reasoningEffort) } : {}),
             ...(includeTopP ? { top_p: this.generation.topP } : {}),
             ...(useMaxCompletionTokens
               ? { max_completion_tokens: this.generation.maxTokens }
@@ -2922,12 +2939,7 @@ export class LLMClient {
     const isStreamResponsesReasoningLocked = isArkPlanStreamResp
       || isOpenAiReasoningSamplingLockedForRequest(rawUrl, this.config.model, this.generation.reasoningEffort);
     const resolvedStreamRespEffort = resolveOpenAiReasoningEffortForModel(rawUrl, this.config.model, this.generation.reasoningEffort, true);
-    const streamResponsesReasoning = resolvedStreamRespEffort
-      ? {
-          effort: resolvedStreamRespEffort,
-          ...(isOfficialOpenAiStreamResp ? { summary: 'auto' } : {}),
-        }
-      : undefined;
+    let includeStreamReasoningSummary = isOfficialOpenAiStreamResp;
     let includeStreamTemp = !isStreamResponsesReasoningLocked;
     let includeStreamVerbosity = Boolean(this.generation.verbosity && this.generation.verbosity !== 'auto');
     let includeStreamWebSearch = this.generation.enableWebSearch === true && !isArkPlanStreamResp;
@@ -2938,10 +2950,16 @@ export class LLMClient {
     );
     let resp!: Response;
     let responseText = '';
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
       // Wave 71: 每次重试前重置 SSE 解析器与错误状态，防止上次 400 响应体残渣污染重试流
       sse = createSseParser(consumeEvent);
       streamError = '';
+      const streamResponsesReasoning = resolvedStreamRespEffort
+        ? {
+            effort: resolvedStreamRespEffort,
+            ...(includeStreamReasoningSummary ? { summary: 'auto' } : {}),
+          }
+        : undefined;
       const streamTools: Record<string, unknown>[] = [
         ...activeResponsesTools,
         ...(includeStreamWebSearch ? [{ type: 'web_search_preview' }] : []),
@@ -2952,7 +2970,7 @@ export class LLMClient {
         max_output_tokens: this.generation.maxTokens,
         ...(isOfficialOpenAiStreamResp ? { store: false } : {}),
         ...(isOfficialOpenAiStreamResp && this.generation.openAiServiceTier ? { service_tier: this.generation.openAiServiceTier } : {}),
-        ...(includeStreamTemp ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
+        ...(includeStreamTemp ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature, this.generation.reasoningEffort) } : {}),
         ...(includeStreamTemp && typeof this.generation.topP === 'number' ? { top_p: this.generation.topP } : {}),
         stream: true,
         ...(streamResponsesReasoning ? { reasoning: streamResponsesReasoning } : {}),
@@ -3002,6 +3020,10 @@ export class LLMClient {
       }
       if (includeStreamWebSearch && isBad && /web_search/i.test(responseText)) {
         includeStreamWebSearch = false;
+        retried = true;
+      }
+      if (includeStreamReasoningSummary && isBad && /reasoning.*summary|verified|organization must be verified/i.test(responseText)) {
+        includeStreamReasoningSummary = false;
         retried = true;
       }
       if (!retried || reply.length > 0) break;

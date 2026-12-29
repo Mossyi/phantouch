@@ -1,12 +1,11 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useScrollIntoView } from './useScrollIntoView';
 import { useOverlayBack } from './useOverlayBack';
-import { DelimitedListInput } from './DelimitedListInput';
 import { exportTextFileWithResult } from '../../core/ui/exportFile';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { BookOpen, Check, Copy, Database, Download, FileUp, FlaskConical, Globe, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
+import { BookOpen, Check, Copy, Database, Download, FileUp, Globe, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 const TavernWorldbookEntryEditor = lazy(() => import('./TavernWorldbookEntryEditor').then((m) => ({ default: m.TavernWorldbookEntryEditor })));
 const TavernWorldbookBatchPanel = lazy(() => import('./TavernWorldbookBatchPanel').then((m) => ({ default: m.TavernWorldbookBatchPanel })));
 import type { TavernWikiSitePresetId } from '../../core/tavern/tavernWikiScraper';
@@ -27,56 +26,10 @@ import {
 import { loadTavernVectorConfig, saveTavernVectorConfig } from '../../core/tavern/tavernVectorMemory';
 // Wave 48 (7th lazy-split slimming): Data Bank panel (fetchWebPageForDataBank & forceChunkDelimiter) lazy-loaded on demand
 const TavernDataBankPanel = lazy(() => import('./TavernDataBankPanel').then((m) => ({ default: m.TavernDataBankPanel })));
-import {
-  MAX_TAVERN_WORLDBOOKS,
-  TAVERN_WORLDBOOKS_CHANGED_EVENT,
-  TavernWorldbook,
-  TavernWorldbookEntry,
-  TavernWorldbookInsertionStrategy,
-  TavernWorldbookPosition,
-  TavernWorldbookRole,
-  TavernWorldbookSelectiveLogic,
-  WorldbookImportConflictItem,
-  WorldbookImportConflictStrategy,
-  analyzeWorldbookImportConflicts,
-  analyzeWorldbookRelationGraph,
-  applyWorldbookBatchPropertyPatch,
-  applyWorldbookEntryOrderReindex,
-  applyWorldbookDisplayOrderToEntries,
-  applyWorldbookImportWithStrategy,
-  auditWorldbookHealth,
-  batchReplaceWorldbookEntries,
-  batchTransferWorldbookEntriesAcrossBooks,
-  buildTavernWorldbookContext,
-  buildTavernWorldbookInjection,
-  collectWorldbookRenameImpact,
-  createTavernWorldbook,
-  createTavernWorldbookEntry,
-  detectWorldbookConflicts,
-  duplicateWorldbook,
-  exportAllTavernWorldbooksBundle,
-  exportFilteredWorldbookSubset,
-  exportTavernWorldbook,
-  exportWorldbookAsCsv,
-  exportWorldbookAsMarkdown,
-  extractWorldbookEntryFolders,
-  getWorldbookEntryFolderName,
-  importTavernWorldbooks,
-  loadTavernWorldbooks,
-  matchTavernWorldbooks,
-  migrateWorldbookCardBindings,
-  normalizeTavernWorldbooks,
-  parseMarkdownOrCsvToWorldbook,
-  saveTavernWorldbooks,
-  searchAcrossAllWorldbooks,
-  simulateTavernWorldbooks,
-  syncCardEmbeddedWorldbook,
-  transferWorldbookEntryAcrossBooks,
-} from '../../core/tavern/tavernWorldbooks';
+import { MAX_TAVERN_WORLDBOOKS, TAVERN_WORLDBOOKS_CHANGED_EVENT, TavernWorldbook, TavernWorldbookEntry, TavernWorldbookInsertionStrategy, TavernWorldbookPosition, WorldbookImportConflictItem, WorldbookImportConflictStrategy, analyzeWorldbookImportConflicts, applyWorldbookImportWithStrategy, auditWorldbookHealth, buildTavernWorldbookInjection, createTavernWorldbook, createTavernWorldbookEntry, detectWorldbookConflicts, duplicateWorldbook, exportAllTavernWorldbooksBundle, exportFilteredWorldbookSubset, exportTavernWorldbook, exportWorldbookAsCsv, exportWorldbookAsMarkdown, extractWorldbookEntryFolders, getWorldbookEntryFolderName, importTavernWorldbooks, loadTavernWorldbooks, migrateWorldbookCardBindings, normalizeTavernWorldbooks, parseMarkdownOrCsvToWorldbook, saveTavernWorldbooks, searchAcrossAllWorldbooks, syncCardEmbeddedWorldbook, transferWorldbookEntryAcrossBooks } from '../../core/tavern/tavernWorldbooks';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
-import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
 import { loadTavernJailbreakConfig, saveTavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
 import { resolveTavernPlayerPromptInjections } from '../../core/tavern/tavernPlayerPresets';
 

@@ -1337,6 +1337,9 @@ const runPipelineSegments = async (
       }
 
       case 'addvar':
+      case 'subvar':
+      case 'mulvar':
+      case 'divvar':
       case 'incvar':
       case 'decvar': {
         const { named, positional } = parseNamedArgsAndRest(arg);
@@ -1352,7 +1355,7 @@ const runPipelineSegments = async (
         if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') break;
         const deltaRaw = restVal !== ''
           ? stripSurroundingQuotes(restVal)
-          : (cmd === 'addvar' && state.pipe !== '' ? state.pipe : '1');
+          : ((cmd === 'addvar' || cmd === 'subvar' || cmd === 'mulvar' || cmd === 'divvar') && state.pipe !== '' ? state.pipe : '1');
         const currentVal = readOwnVar(host.getVariables(), key) ?? '';
         const curTrim = currentVal.trim();
         const deltaTrim = deltaRaw.trim();
@@ -1365,7 +1368,11 @@ const runPipelineSegments = async (
         } else {
           const base = Number.isFinite(currentNum) ? currentNum : 0;
           const step = Number.isFinite(deltaNum) ? deltaNum : 1;
-          const nextNum = cmd === 'decvar' ? base - step : base + step;
+          let nextNum: number;
+          if (cmd === 'decvar' || cmd === 'subvar') nextNum = base - step;
+          else if (cmd === 'mulvar') nextNum = base * step;
+          else if (cmd === 'divvar') nextNum = step === 0 ? 0 : base / step;
+          else nextNum = base + step;
           const nextStr = String(Math.round(nextNum * 10000) / 10000);
           host.updateVariables({ [key]: nextStr });
           state.pipe = nextStr;
@@ -1396,6 +1403,40 @@ const runPipelineSegments = async (
       }
 
       case 'setglobalvar': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['key', 'index', 'as']));
+        if (named.index !== undefined) {
+          const key = (named.key || positional.split(/\s+/)[0] || '').trim();
+          const valRaw = named.key
+            ? (positional ? stripSurroundingQuotes(positional) : state.pipe)
+            : (positional.replace(/^[^\s]+\s*/, '') ? stripSurroundingQuotes(positional.replace(/^[^\s]+\s*/, '')) : state.pipe);
+          if (key && !['__proto__', 'constructor', 'prototype'].includes(key)) {
+            const globals = loadGlobalTavernVariables();
+            const curRaw = readOwnVar(globals, key) ?? '';
+            const idxSpec = stripSurroundingQuotes(named.index).trim();
+            let serializedNext = '';
+            try {
+              const parsed = curRaw.trim() ? JSON.parse(curRaw) : (/^-?\d+$/.test(idxSpec) ? [] : {});
+              if (Array.isArray(parsed) && /^-?\d+$/.test(idxSpec)) {
+                const i = Number(idxSpec);
+                parsed[i < 0 ? Math.max(0, parsed.length + i) : i] = valRaw;
+                serializedNext = JSON.stringify(parsed);
+              } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !['__proto__', 'constructor', 'prototype'].includes(idxSpec)) {
+                (parsed as Record<string, unknown>)[idxSpec] = valRaw;
+                serializedNext = JSON.stringify(parsed);
+              }
+            } catch {
+              const fallbackObj: unknown[] | Record<string, unknown> = /^-?\d+$/.test(idxSpec) ? [] : {};
+              if (Array.isArray(fallbackObj)) fallbackObj[Math.max(0, Number(idxSpec))] = valRaw;
+              else if (!['__proto__', 'constructor', 'prototype'].includes(idxSpec)) fallbackObj[idxSpec] = valRaw;
+              serializedNext = JSON.stringify(fallbackObj);
+            }
+            if (serializedNext) {
+              saveGlobalTavernVariables(mergeTavernVariables(globals, { [key]: serializedNext }));
+              state.pipe = valRaw;
+            }
+          }
+          break;
+        }
         const kv = parseKeyValArg(arg, state.pipe);
         if (kv) {
           const next = mergeTavernVariables(loadGlobalTavernVariables(), { [kv.key]: kv.value });
@@ -1407,12 +1448,40 @@ const runPipelineSegments = async (
       }
 
       case 'getglobalvar': {
-        const { named, positional } = parseNamedArgsAndRest(arg);
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['key', 'index']));
         const key = (named.key || positional.split(/\s+/)[0] || '').trim();
         if (key) {
           const val = readOwnVar(loadGlobalTavernVariables(), key);
-          state.pipe = val !== undefined ? val : '';
-          if (isStandaloneSingle) host.notice(val !== undefined ? `全局 ${key} = ${val}` : `全局变量 ${key} 未定义`);
+          if (val !== undefined && named.index !== undefined) {
+            const idxSpec = stripSurroundingQuotes(named.index).trim();
+            let resolved = '';
+            try {
+              const parsed = JSON.parse(val);
+              if (Array.isArray(parsed) && /^-?\d+$/.test(idxSpec)) {
+                const i = Number(idxSpec);
+                const el = parsed[i < 0 ? parsed.length + i : i];
+                resolved = el === undefined || el === null ? '' : (typeof el === 'object' ? JSON.stringify(el) : String(el));
+              } else if (parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, idxSpec)) {
+                const el = (parsed as Record<string, unknown>)[idxSpec];
+                resolved = el === undefined || el === null ? '' : (typeof el === 'object' ? JSON.stringify(el) : String(el));
+              }
+            } catch {}
+            state.pipe = resolved;
+          } else {
+            state.pipe = val !== undefined ? val : '';
+          }
+          if (isStandaloneSingle) host.notice(val !== undefined ? `全局 ${key} = ${state.pipe}` : `全局变量 ${key} 未定义`);
+        }
+        break;
+      }
+
+      case 'delglobalvar': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const key = (named.key || positional.split(/\s+/)[0] || '').trim();
+        if (key) {
+          saveGlobalTavernVariables(mergeTavernVariables(loadGlobalTavernVariables(), { [key]: null }));
+          state.pipe = '';
+          if (isStandaloneSingle) host.notice(`已删除全局变量 ${key}`);
         }
         break;
       }
@@ -1828,10 +1897,12 @@ const runPipelineSegments = async (
 
       case 'temp':
       case 'maxtokens':
+      case 'max-tokens':
       case 'topp': {
-        const paramMap: Record<'temp' | 'maxtokens' | 'topp', 'temperature' | 'maxTokens' | 'topP'> = {
+        const paramMap: Record<'temp' | 'maxtokens' | 'max-tokens' | 'topp', 'temperature' | 'maxTokens' | 'topP'> = {
           temp: 'temperature',
           maxtokens: 'maxTokens',
+          'max-tokens': 'maxTokens',
           topp: 'topP',
         };
         const rawNum = stripSurroundingQuotes(arg).trim();
@@ -3727,6 +3798,7 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'rename':
       case 'renamechat': {
         const title = stripSurroundingQuotes(arg || state.pipe || '').trim();
         if (!title) {

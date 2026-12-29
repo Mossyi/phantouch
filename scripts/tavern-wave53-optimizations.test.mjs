@@ -376,7 +376,7 @@ test('Wave 53 #10: API Key Pool inspection/masking/reset + Vector ping/confirms 
 });
 
 test('Wave 53 #11 & #12: Cards Studio, Quick Menu search/pins, Action Menus, Archive Escape cancel, Phone Call captions/retry, Hardware Lorebook & safe-area modals', () => {
-  const cardsSrc = (readSrc('src/components/tavern/TavernCardsTab.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioModal.tsx'));
+  const cardsSrc = (readSrc('src/components/tavern/TavernCardsTab.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioModal.tsx') + '\n' + readSrc('src/components/tavern/TavernCardStudioAdvancedSteps.tsx'));
   assert.match(cardsSrc, /const studioTokenBreakdown = useMemo\(/);
   assert.match(cardsSrc, /sticky top-0 z-10/);
   assert.match(cardsSrc, /data-testid="studio-wb-search-input"/);

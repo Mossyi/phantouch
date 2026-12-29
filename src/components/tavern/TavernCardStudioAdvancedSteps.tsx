@@ -2,17 +2,24 @@
 import React from 'react';
 import { CANONICAL_TAVERN_EMOTIONS, removeCardCustomExpressionSprite } from '../../core/tavern/tavernEmotions';
 import { DelimitedListInput } from './DelimitedListInput';
-import { Image as ImageIcon, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
+import { Image as ImageIcon, Plus, Sparkles, Trash2, Upload, Volume2 } from 'lucide-react';
 import { deleteCardCostume, getCardCostumeState, importSpritePackFromZip, setCardActiveCostume, upsertCardCostume } from '../../core/tavern/tavernCostumes';
 import { getMissingExpressionEmotions } from '../../core/tavern/tavernExpressionPackGen';
+import { loadTavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
+import { loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
+import { getTavernCardOverride, saveTavernCardOverride, type TavernCardOverride } from '../../core/tavern/tavernCardOverrides';
+import { resolveTavernVoiceConfig } from '../../core/tavern/tavernVoice';
 
 export interface TavernCardStudioAdvancedStepsProps {
-  activeKey: 'lorebook' | 'regex' | 'visuals';
+  activeKey: 'lorebook' | 'voice' | 'regex' | 'visuals';
   ctx: Record<string, any>;
 }
 
 export const TavernCardStudioAdvancedSteps: React.FC<TavernCardStudioAdvancedStepsProps> = ({ activeKey, ctx }) => {
   const {
+    currentTtsLabel,
+    currentTtsVoiceOptions,
+    currentTtsVoiceProfiles,
     customExprFileInputRef,
     customExpressions,
     editingCard,
@@ -25,16 +32,25 @@ export const TavernCardStudioAdvancedSteps: React.FC<TavernCardStudioAdvancedSte
     handleGenerateSingleField,
     handleSpriteUpload,
     handleWallpaperUpload,
+    negPromptDraft,
     newCustomExprTag,
+    refAudioDraft,
+    refPromptDraft,
     removeSprite,
     removeWallpaper,
+    safetyConfig,
     setCustomExpressions,
     setEditingCard,
     setExpandedStudioWbIds,
+    setNegPromptDraft,
     setNewCustomExprTag,
+    setOverrideTick,
+    setRefAudioDraft,
+    setRefPromptDraft,
     setShowV3AssetsModal,
     setStudioKeywordDrafts,
     setStudioWbSearch,
+    setTtsVoiceIdDraft,
     setVisualUploadError,
     showNotice,
     spriteFileInputRef,
@@ -42,6 +58,7 @@ export const TavernCardStudioAdvancedSteps: React.FC<TavernCardStudioAdvancedSte
     studioWbSearch,
     triggerUploadCustomExpr,
     triggerUploadSprite,
+    ttsVoiceIdDraft,
     updateEditingCard,
     visualUploadError,
     wallpaperFileInputRef,
@@ -874,6 +891,262 @@ export const TavernCardStudioAdvancedSteps: React.FC<TavernCardStudioAdvancedSte
                 )}
               </div>
             </div>
+    );
+  }
+  if (activeKey === 'voice') {
+    return (
+      <div className="mt-4 space-y-3">
+        <div className="rounded-2xl border border-pink-100 bg-pink-50/60 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div><p className="text-[10px] font-black text-pink-800">当前全局引擎</p><p className="mt-0.5 text-xs font-black text-slate-800">{currentTtsLabel}</p></div>
+            <span className="rounded-full bg-pink-100 px-2 py-1 text-[9px] font-bold text-pink-700">系统设置同步</span>
+          </div>
+          <p className="mt-2 text-[9px] leading-4 text-slate-500">角色音色只在保存时的 TTS 引擎中生效。切换到其他引擎或音色不可用时，会自动使用系统设置中的全局预设音色。</p>
+        </div>
+        <label className="flex items-center justify-between rounded-xl border border-pink-100 bg-white p-3 text-xs font-bold text-slate-800">启用角色专属 TTS 音色<input type="checkbox" checked={editingCard.voiceSettings?.enabled === true} onChange={(event) => updateEditingCard('voiceSettings', { ...(editingCard.voiceSettings || { enabled: false }), enabled: event.target.checked })} className="h-4 w-4 accent-pink-500" /></label>
+
+        {editingCard.voiceSettings?.enabled === true && currentTtsVoiceOptions.length > 0 && <>
+          {editingCard.voiceSettings.engine && editingCard.voiceSettings.engine !== safetyConfig.ttsEngine && <p className="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[9px] font-bold leading-4 text-amber-800">该角色保存的是 {editingCard.voiceSettings.engine === 'siliconflow' ? '硅基流动' : '火山豆包'} 音色，与当前引擎不同；聊天中暂时使用全局预设。选择下方音色可改为当前引擎。</p>}
+          <div className="grid grid-cols-2 gap-2">
+            {currentTtsVoiceOptions.map((voice: any) => {
+              const selected = editingCard.voiceSettings?.engine === safetyConfig.ttsEngine && editingCard.voiceSettings?.voiceId === voice.id;
+              return <button key={voice.id} type="button" title={voice.id} onClick={() => updateEditingCard('voiceSettings', {
+                ...(editingCard.voiceSettings || { enabled: true }),
+                enabled: true,
+                engine: safetyConfig.ttsEngine === 'siliconflow' ? 'siliconflow' : 'volcengine_tts',
+                voiceId: voice.id,
+                voiceName: voice.name,
+                profileId: undefined,
+              })} className={`rounded-xl border px-2.5 py-2.5 text-left transition-all ${selected ? 'border-pink-400 bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-sm' : 'border-pink-100 bg-white text-slate-700 hover:border-pink-200'}`}><span className="block truncate text-[10px] font-bold">{voice.name}</span><span className={`mt-0.5 block text-[8.5px] ${selected ? 'text-white/90' : 'text-slate-400'}`}>{voice.gender} · {voice.detail}</span></button>;
+            })}
+          </div>
+
+          {currentTtsVoiceProfiles.length > 0 && <div className="space-y-2 rounded-2xl border border-pink-100 bg-pink-50/40 p-3">
+            <div><p className="text-[10px] font-black text-pink-800">已保存的角色声线</p><p className="mt-0.5 text-[8.5px] text-slate-500">来自系统设置的声线工坊，选择后会连同调音参数一起应用。</p></div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {currentTtsVoiceProfiles.map((profile: any) => {
+                const selected = editingCard.voiceSettings?.profileId === profile.id;
+                return <button key={profile.id} type="button" onClick={() => updateEditingCard('voiceSettings', {
+                  enabled: true,
+                  engine: profile.engine,
+                  voiceId: profile.baseVoiceId,
+                  voiceName: profile.baseVoiceName,
+                  profileId: profile.id,
+                  speed: profile.rate,
+                  pitch: profile.pitch,
+                  gain: profile.gain,
+                })} className={`rounded-xl border px-2.5 py-2 text-left transition ${selected ? 'border-pink-400 bg-pink-500 text-white' : 'border-pink-100 bg-white text-slate-700'}`}>
+                  <span className="block truncate text-[10px] font-bold">{profile.name}</span>
+                  <span className={`mt-0.5 block truncate text-[8.5px] ${selected ? 'text-white/90' : 'text-slate-400'}`}>{profile.baseVoiceName} · {profile.rate.toFixed(1)}x · {profile.gain > 0 ? '+' : ''}{profile.gain}dB</span>
+                </button>;
+              })}
+            </div>
+          </div>}
+
+          {resolveTavernVoiceConfig(editingCard.voiceSettings, safetyConfig.ttsEngine) && <div className="space-y-2 rounded-2xl border border-pink-100 bg-white p-3">
+            <div className="flex items-center justify-between text-[9px] font-bold text-slate-600"><span>角色语速</span><span className="font-mono text-pink-600">{(editingCard.voiceSettings?.speed ?? 1).toFixed(1)}x</span></div>
+            <input type="range" min={0.7} max={1.4} step={0.1} value={editingCard.voiceSettings?.speed ?? 1} onChange={(event) => updateEditingCard('voiceSettings', { ...editingCard.voiceSettings!, profileId: undefined, speed: Number(event.target.value) })} className="w-full accent-pink-500" />
+            {safetyConfig.ttsEngine === 'volcengine_tts' && <><div className="flex items-center justify-between text-[9px] font-bold text-slate-600"><span>角色音调</span><span className="font-mono text-cyan-600">{(editingCard.voiceSettings?.pitch ?? 1).toFixed(2)}x</span></div><input type="range" min={0.8} max={1.3} step={0.05} value={editingCard.voiceSettings?.pitch ?? 1} onChange={(event) => updateEditingCard('voiceSettings', { ...editingCard.voiceSettings!, profileId: undefined, pitch: Number(event.target.value) })} className="w-full accent-cyan-500" /></>}
+            <div className="flex items-center justify-between text-[9px] font-bold text-slate-600"><span>角色音量增益</span><span className="font-mono text-amber-600">{(editingCard.voiceSettings?.gain ?? 0) > 0 ? '+' : ''}{editingCard.voiceSettings?.gain ?? 0} dB</span></div>
+            <input type="range" min={-10} max={10} step={1} value={editingCard.voiceSettings?.gain ?? 0} onChange={(event) => updateEditingCard('voiceSettings', { ...editingCard.voiceSettings!, profileId: undefined, gain: Number(event.target.value) })} className="w-full accent-amber-500" />
+          </div>}
+          {!resolveTavernVoiceConfig(editingCard.voiceSettings, safetyConfig.ttsEngine) && <p className="rounded-xl bg-slate-50 px-3 py-2 text-[9px] font-bold text-slate-500">尚未选择当前引擎的角色音色，实际朗读将使用全局预设。</p>}
+        </>}
+
+        {editingCard.voiceSettings?.enabled === true && currentTtsVoiceOptions.length === 0 && <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-[9px] font-bold leading-4 text-slate-600">当前引擎没有可供角色单独选择的在线音色，角色会直接使用系统设置中的全局预设。</p>}
+        <button type="button" onClick={() => void import('../../core/voice/ttsManager').then(({ TTSManager }) => TTSManager.getInstance().speak(`你好，我是${editingCard.name}，这是我的角色语音试听。`, resolveTavernVoiceConfig(editingCard.voiceSettings, safetyConfig.ttsEngine), undefined, undefined, undefined, undefined, { force: true })).catch((err) => console.warn('TTS preview error:', err))} className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-pink-200 bg-pink-50/70 py-2.5 text-[10px] font-black text-pink-700 hover:bg-pink-100 transition active:scale-95"><Volume2 className="h-3.5 w-3.5" />试听当前实际音色</button>
+
+        {(() => {
+          const cardOverride: TavernCardOverride = getTavernCardOverride(editingCard.id) || {};
+          const savedProfiles = loadTavernConnectionProfiles();
+          const jbPresets = loadTavernJailbreakConfig().presets;
+          const effectiveProfileId = editingCard.preferredProfileId || cardOverride.profileId || '';
+          const effectivePresetId = editingCard.preferredPresetId || cardOverride.presetId || '';
+          const patchOverride = (patch: Partial<TavernCardOverride>, silent = false) => {
+            saveTavernCardOverride(editingCard.id, { ...cardOverride, ...patch });
+            setOverrideTick((t: number) => t + 1);
+            if (!silent) showNotice('角色专属模型/预设/音色覆盖已保存');
+          };
+          return (
+            <div className="space-y-2 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3">
+              <div>
+                <p className="text-[10.5px] font-black text-indigo-900">⚡ 单聊专属联动覆盖（切卡自动生效，不改全局）</p>
+                <p className="text-[8.5px] text-slate-500">可为本角色单独绑定模型连接方案、破甲预设及自定义 TTS 音色 ID（文本项失焦自动保存）。</p>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  专属模型连接方案
+                  <select
+                    value={effectiveProfileId}
+                    onChange={(e) => {
+                      const nextId = e.target.value || undefined;
+                      updateEditingCard('preferredProfileId', nextId);
+                      patchOverride({ profileId: nextId });
+                    }}
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
+                  >
+                    <option value="">跟随全局模型通道</option>
+                    {savedProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name} ({p.model})</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  专属破甲 / 编排预设
+                  <select
+                    value={effectivePresetId}
+                    onChange={(e) => {
+                      const nextId = e.target.value || undefined;
+                      updateEditingCard('preferredPresetId', nextId);
+                      patchOverride({ presetId: nextId });
+                    }}
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
+                  >
+                    <option value="">跟随全局破甲预设</option>
+                    {jbPresets.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="block text-[9.5px] font-bold text-slate-700">
+                专属自定义 TTS 音色 ID（Fish Reference ID / ElevenLabs / OpenAI Voice）
+                <input
+                  value={ttsVoiceIdDraft}
+                  onChange={(e) => setTtsVoiceIdDraft(e.target.value)}
+                  onBlur={() => {
+                    const nextVal = ttsVoiceIdDraft.trim() || undefined;
+                    if (nextVal !== (cardOverride.customTtsVoiceId || undefined)) {
+                      patchOverride({ customTtsVoiceId: nextVal });
+                    }
+                  }}
+                  placeholder="留空则沿用全局自定义 TTS 音色"
+                  className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                />
+              </label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  角色专属温度 (0~2)
+                  <input
+                    type="number"
+                    step="0.05"
+                    min={0}
+                    max={2}
+                    value={cardOverride.temperature ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      patchOverride({ temperature: raw !== '' ? Number(raw) : undefined });
+                    }}
+                    placeholder="跟随全局"
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                  />
+                </label>
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  角色最大输出 Token
+                  <input
+                    type="number"
+                    step="128"
+                    min={128}
+                    max={65536}
+                    value={cardOverride.maxTokens ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      patchOverride({ maxTokens: raw !== '' ? Number(raw) : undefined });
+                    }}
+                    placeholder="跟随全局"
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                  />
+                </label>
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  角色思考强度覆写
+                  <select
+                    value={cardOverride.reasoningEffort ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      patchOverride({ reasoningEffort: (raw || undefined) as any });
+                    }}
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-700"
+                  >
+                    <option value="">跟随全局通道</option>
+                    <option value="none">none（关闭）</option>
+                    <option value="minimal">minimal</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="xhigh">xhigh</option>
+                    <option value="max">max</option>
+                  </select>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  角色专属 CFG 引导系数（ST cfg-scale，0.5~5.0）
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={0.5}
+                    max={5}
+                    value={cardOverride.cfgScale ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      patchOverride({ cfgScale: raw ? Number(raw) : undefined });
+                    }}
+                    placeholder="留空则跟随全局通道"
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                  />
+                </label>
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  角色专属负向提示词（Negative Prompt）
+                  <input
+                    value={negPromptDraft}
+                    onChange={(e) => setNegPromptDraft(e.target.value)}
+                    onBlur={() => {
+                      const nextVal = negPromptDraft.trim() || undefined;
+                      if (nextVal !== (cardOverride.negativePrompt || undefined)) {
+                        patchOverride({ negativePrompt: nextVal });
+                      }
+                    }}
+                    placeholder="如：不要跳出人设、不要使用现代网络梗"
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  GPT-SoVITS 参考音频路径（可选）
+                  <input
+                    value={refAudioDraft}
+                    onChange={(e) => setRefAudioDraft(e.target.value)}
+                    onBlur={() => {
+                      const nextVal = refAudioDraft.trim() || undefined;
+                      if (nextVal !== (cardOverride.customTtsRefAudioPath || undefined)) {
+                        patchOverride({ customTtsRefAudioPath: nextVal });
+                      }
+                    }}
+                    placeholder="如 ref/char.wav"
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                  />
+                </label>
+                <label className="block text-[9.5px] font-bold text-slate-700">
+                  GPT-SoVITS 参考台词（可选）
+                  <input
+                    value={refPromptDraft}
+                    onChange={(e) => setRefPromptDraft(e.target.value)}
+                    onBlur={() => {
+                      const nextVal = refPromptDraft.trim() || undefined;
+                      if (nextVal !== (cardOverride.customTtsPromptText || undefined)) {
+                        patchOverride({ customTtsPromptText: nextVal });
+                      }
+                    }}
+                    placeholder="参考音频对应的台词"
+                    className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
+                  />
+                </label>
+              </div>
+            </div>
+          );
+        })()}
+      </div>
     );
   }
   return null;
