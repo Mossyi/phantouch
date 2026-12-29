@@ -43,7 +43,6 @@ import {
   removeCardFromTavernTrash,
   type TavernTrashedCardEntry,
 } from '../../core/tavern/tavernCardTrash';
-import { generateTavernAiImage, resolveTavernImageApiKey } from '../../core/tavern/tavernImageGenerator';
 import { getCardImagePrompt } from '../../core/tavern/tavernImageModes';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import {
@@ -83,10 +82,14 @@ import { createStoredWallpaper, createStoredSprite } from '../../core/tavern/tav
 import { LLMClient } from '../../core/ai/llmClient';
 import { buildTavernAuxiliaryLlmGenerationOptions, loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
 import { getTavernTtsVoiceOptions } from '../../core/tavern/tavernVoice';
-import { BountyQuestEngine } from '../../core/tavern/bountyQuestEngine';
 import { buildPersonaPresetFromCard } from '../../core/tavern/tavernPlayerPresets';
-import { deleteRpgDataForCard } from '../../core/tavern/tavernRpgSlots';
 import { exportTextFile } from '../../core/ui/exportFile';
+const TavernCardTrashDrawerBar = lazy(() =>
+  import('./TavernCardManagementBars').then((m) => ({ default: m.TavernCardTrashDrawerBar })),
+);
+const TavernCardBulkToolbar = lazy(() =>
+  import('./TavernCardManagementBars').then((m) => ({ default: m.TavernCardBulkToolbar })),
+);
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
 import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2, History } from 'lucide-react';
@@ -363,6 +366,7 @@ export const TavernCardsTab: React.FC<Props> = ({
         const mergedNegative = [imageConfig.negativePrompt, cardPrompt.negative]
           .filter((s) => Boolean(s && s.trim()))
           .join(', ') || undefined;
+        const { generateTavernAiImage, resolveTavernImageApiKey } = await import('../../core/tavern/tavernImageGenerator');
         const rawUrl = await generateTavernAiImage({
           baseUrl: useDedicatedImageApi || useVolcenginePlanImageApi ? imageConfig.baseUrl : llmConfig.baseUrl,
           apiKey: resolveTavernImageApiKey(imageConfig.provider, imageConfig.apiKey, llmConfig.baseUrl, llmConfig.apiKey),
@@ -669,7 +673,7 @@ export const TavernCardsTab: React.FC<Props> = ({
         const result = await moveCardToTavernTrashAsync(card, () => store.deleteCardAsync(card.id));
         setTrashedCards(result.entries);
         if (!result.ok) { stopped = result.reason; break; }
-        deleteRpgDataForCard(card.id);
+        void import('../../core/tavern/tavernRpgSlots').then((m) => m.deleteRpgDataForCard(card.id)).catch(() => {});
         deletedCount += 1;
       }
       const remaining = store.getCards();
@@ -778,7 +782,7 @@ export const TavernCardsTab: React.FC<Props> = ({
           showNotice(result.reason === 'full' ? '回收站已满，未删除角色卡' : '无法安全移入回收站，未删除角色卡');
           return;
         }
-        deleteRpgDataForCard(card.id);
+        void import('../../core/tavern/tavernRpgSlots').then((m) => m.deleteRpgDataForCard(card.id)).catch(() => {});
         const nextActiveCard = store.getActiveCard();
         setCards(store.getCards());
         setActiveCardId(nextActiveCard.id);
@@ -909,7 +913,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       setWriterError('角色卡持久化保存失败，请检查设备存储空间后重试');
       return;
     }
-    BountyQuestEngine.getInstance().incrementProgress('tavern_card');
+    void import('../../core/tavern/bountyQuestEngine').then((m) => m.BountyQuestEngine.getInstance().incrementProgress('tavern_card')).catch(() => {});
     setCards(store.getCards());
     setActiveCardId(savedCard.id);
     onSelectCard(savedCard);
@@ -1661,7 +1665,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       showNotice('角色卡保存失败，请检查设备存储空间后重试。');
       return;
     }
-    BountyQuestEngine.getInstance().incrementProgress('tavern_card');
+    void import('../../core/tavern/bountyQuestEngine').then((m) => m.BountyQuestEngine.getInstance().incrementProgress('tavern_card')).catch(() => {});
     setCards(store.getCards());
     setWorldbooks(loadTavernWorldbooks());
     setStudioLorebookDirty(false);
@@ -1829,7 +1833,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       boundExtraCount = boundResult.added.length;
       boundExtraEntries = boundResult.added.reduce((sum, item) => sum + item.entries.length, 0);
     }
-    BountyQuestEngine.getInstance().incrementProgress('tavern_card');
+    void import('../../core/tavern/bountyQuestEngine').then((m) => m.BountyQuestEngine.getInstance().incrementProgress('tavern_card')).catch(() => {});
     setCards(store.getCards());
     setWorldbooks(loadTavernWorldbooks());
     setActiveCardId(newCard.id);
@@ -2076,6 +2080,9 @@ export const TavernCardsTab: React.FC<Props> = ({
         } else if (lowerName.endsWith('.png') || file.type === 'image/png') {
           const parsed = await TavernCardParser.parsePngCard(file);
           if (parsed) parsedCards.push({ card: parsed, bundleBooks: [] });
+        } else if (lowerName.endsWith('.webp') || file.type === 'image/webp') {
+          const parsed = await TavernCardParser.parseWebpCard(file);
+          if (parsed) parsedCards.push({ card: parsed, bundleBooks: [] });
         } else if (lowerName.endsWith('.json') || lowerName.endsWith('.txt') || file.type === 'application/json' || file.type === 'text/plain') {
           if (file.size > 20_971_520) {
             showNotice(`文件「${file.name}」超过 20 MB 安全上限，已跳过`);
@@ -2280,7 +2287,7 @@ export const TavernCardsTab: React.FC<Props> = ({
           type="file"
           ref={fileInputRef}
           multiple
-          accept=".png,.json,.charx,.byaf,.risum,.zip,.txt,image/png,application/json,application/zip,text/plain"
+          accept=".png,.webp,.json,.charx,.byaf,.risum,.zip,.txt,image/png,image/webp,application/json,application/zip,text/plain"
           onChange={handleFileChange}
           className="hidden"
         />
@@ -2755,73 +2762,17 @@ export const TavernCardsTab: React.FC<Props> = ({
                 </div>
               </div>
               {showCardTrash && trashedCards.length > 0 && (
-                <div data-card-trash-drawer="true" className="space-y-2 rounded-2xl border border-rose-200 bg-rose-50/45 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-black text-rose-900">🗑️ 角色卡回收站（近 {trashedCards.length} 张 · 只恢复卡片设定）</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!window.confirm('确定彻底清空角色卡回收站吗？清空后无法再恢复。')) return;
-                        const remaining = clearTavernCardTrash();
-                        setTrashedCards(remaining);
-                        if (remaining.length) { showNotice('回收站清空失败，已保留条目'); return; }
-                        setShowCardTrash(false);
-                        showNotice('已清空角色卡回收站');
-                      }}
-                      className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-100"
-                    >
-                      清空回收站
-                    </button>
-                  </div>
-                  <div className="max-h-48 space-y-1.5 overflow-y-auto">
-                    {trashedCards.map((entry) => (
-                      <div key={entry.trashId} className="flex items-center justify-between gap-2 rounded-xl border border-rose-100 bg-white px-2.5 py-1.5 text-[10px]">
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-black text-slate-800">{entry.card.name}</div>
-                          <div className="text-[8.5px] text-slate-400">
-                            删除于 {new Date(entry.deletedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (restoringTrashRef.current) return;
-                              if (store.getCards().some((card) => card.id === entry.card.id)) {
-                                showNotice('已有相同 ID 的角色卡，未覆盖，也未移除回收站条目');
-                                return;
-                              }
-                              restoringTrashRef.current = true;
-                              try {
-                                const result = await restoreCardFromTavernTrash(entry.trashId, (card) => store.addCardAsync(card));
-                                setTrashedCards(result.entries);
-                                if (!result.ok) { showNotice('恢复未落盘，回收站条目已保留'); return; }
-                                setCards(store.getCards());
-                                if (!result.entries.length) setShowCardTrash(false);
-                                showNotice(result.removed ? '已恢复角色卡设定' : '角色卡已恢复，但回收站条目未能清理');
-                              } finally { restoringTrashRef.current = false; }
-                            }}
-                            className="rounded-lg bg-emerald-600 px-2 py-0.5 text-[9px] font-black text-white hover:bg-emerald-700"
-                          >
-                            ♻️ 恢复
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`确定彻底删除回收站中的角色卡「${entry.card.name}」吗？删除后将无法恢复。`)) return;
-                              const nextTrash = removeCardFromTavernTrash(entry.trashId);
-                              setTrashedCards(nextTrash);
-                              if (nextTrash.length === 0) setShowCardTrash(false);
-                            }}
-                            className="rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-500 hover:text-rose-600"
-                          >
-                            彻底删除
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <Suspense fallback={<div className="rounded-2xl border border-rose-200 bg-rose-50/45 p-3 text-center text-[10px] text-slate-400">正在加载回收站…</div>}>
+                  <TavernCardTrashDrawerBar
+                    store={store}
+                    trashedCards={trashedCards}
+                    setTrashedCards={setTrashedCards}
+                    setShowCardTrash={setShowCardTrash}
+                    setCards={setCards}
+                    restoringTrashRef={restoringTrashRef}
+                    showNotice={showNotice}
+                  />
+                </Suspense>
               )}
               {showTagManager && (
                 <Suspense fallback={<div className="rounded-xl border border-violet-200 bg-violet-50/40 p-2.5 text-center text-[10px] text-slate-400">正在加载标签管理器…</div>}>
@@ -2842,155 +2793,28 @@ export const TavernCardsTab: React.FC<Props> = ({
             </div>
           )}
           {bulkMode && (
-            <div className="space-y-2 rounded-xl border border-pink-200 bg-pink-50/60 p-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                <span className="font-black text-pink-800">已勾选 {bulkSelectedIds.size} / {filteredCards.length} 张角色卡</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setBulkSelectedIds(new Set(filteredCards.map((c) => c.id)))}
-                    className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 font-bold text-pink-700"
-                  >
-                    全选当前
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBulkSelectedIds((prev) => new Set(filteredCards.filter((c) => !prev.has(c.id)).map((c) => c.id)))}
-                    className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 font-bold text-slate-600"
-                  >
-                    反选
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || bulkSelectedIds.size === 0}
-                    onClick={() => setBulkSelectedIds(new Set())}
-                    className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 font-bold text-slate-500 disabled:opacity-40"
-                  >
-                    清空
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || bulkSelectedIds.size === 0}
-                    onClick={() => {
-                      const allPinned = store.getCards().filter((card) => bulkSelectedIds.has(card.id)).every((card) => card.pinned);
-                      void runBulkCardPatch({ pinned: !allPinned }, allPinned ? '批量取消星标' : '批量星标');
-                    }}
-                    className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 font-bold text-amber-800 disabled:opacity-40"
-                  >
-                    ⭐ 批量星标
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || bulkSelectedIds.size === 0}
-                    onClick={() => void runBulkCardPatch({ linkedWorldbookId: undefined }, '批量解绑专属世界书')}
-                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 disabled:opacity-40"
-                    title="解除所选角色卡的专属世界书绑定（不会删除世界书）"
-                  >
-                    🧹 解绑世界书
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || bulkSelectedIds.size === 0}
-                    onClick={() => void runBulkCardPatch({ hardwareEnchanted: true }, '批量开启硬件联动授权')}
-                    className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 font-bold text-amber-800 disabled:opacity-40"
-                  >
-                    ⚡ 批量开硬件
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || bulkSelectedIds.size === 0}
-                    onClick={() => void runBulkCardPatch({ hardwareEnchanted: false }, '批量关闭硬件联动授权')}
-                    className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-0.5 font-bold text-slate-700 disabled:opacity-40"
-                  >
-                    🔒 批量关硬件
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || bulkSelectedIds.size === 0}
-                    onClick={handleBulkExportCards}
-                    className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 font-bold text-cyan-700 disabled:opacity-40"
-                  >
-                    导出 JSON
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || bulkSelectedIds.size === 0}
-                    onClick={() => { void handleBulkExportZip(); }}
-                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 disabled:opacity-40"
-                  >
-                    📦 导出选中 ZIP ({bulkSelectedIds.size})
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || bulkSelectedIds.size === 0}
-                    onClick={handleBulkDeleteCards}
-                    className="rounded-lg bg-rose-500 px-2 py-0.5 font-bold text-white disabled:opacity-40"
-                  >
-                    批量删除
-                  </button>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  value={bulkTagDraft}
-                  onChange={(e) => setBulkTagDraft(e.target.value)}
-                  placeholder="输入要批量追加的标签名…"
-                  className="flex-1 rounded-lg border border-pink-200 bg-white px-2 py-1 text-[10px] outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={bulkWriting || !bulkTagDraft.trim() || bulkSelectedIds.size === 0}
-                  onClick={handleBulkAddTag}
-                  className="rounded-lg bg-pink-500 px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-40"
-                >
-                  批量打标签
-                </button>
-                <button
-                  type="button"
-                  disabled={bulkWriting || !bulkTagDraft.trim() || bulkSelectedIds.size === 0}
-                  onClick={handleBulkRemoveTag}
-                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-600 disabled:opacity-40"
-                >
-                  批量删标签
-                </button>
-              </div>
-              {worldbooks.length > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={bulkWorldbookId}
-                    onChange={(e) => setBulkWorldbookId(e.target.value)}
-                    aria-label="选择要批量绑定的世界书"
-                    className="flex-1 rounded-lg border border-violet-200 bg-white px-2 py-1 text-[10px] text-slate-700 outline-none"
-                  >
-                    <option value="">选择世界书进行批量绑定…</option>
-                    {worldbooks.map((wb) => (
-                      <option key={wb.id} value={wb.id}>
-                        📚 {wb.name} ({wb.entries.length}条)
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={bulkWriting || !bulkWorldbookId || bulkSelectedIds.size === 0}
-                    onClick={() => {
-                      const targetIds = [...bulkSelectedIds];
-                      const nextBooks = worldbooks.map((wb) => {
-                        if (wb.id !== bulkWorldbookId) return wb;
-                        const merged = [...new Set([...(wb.boundCardIds || []), ...targetIds])];
-                        return { ...wb, boundCardIds: merged, updatedAt: Date.now() };
-                      });
-                      saveTavernWorldbooks(nextBooks);
-                      setWorldbooks(loadTavernWorldbooks());
-                      const wbName = worldbooks.find((w) => w.id === bulkWorldbookId)?.name || '世界书';
-                      showNotice(`📚 已将「${wbName}」批量绑定到 ${targetIds.length} 张角色卡`);
-                    }}
-                    className="rounded-lg bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-40"
-                  >
-                    批量绑世界书
-                  </button>
-                </div>
-              )}
-            </div>
+            <Suspense fallback={<div className="rounded-xl border border-pink-200 bg-pink-50/60 p-2.5 text-center text-[10px] text-slate-400">正在加载批量管理工具条…</div>}>
+              <TavernCardBulkToolbar
+                store={store}
+                filteredCards={filteredCards}
+                bulkSelectedIds={bulkSelectedIds}
+                setBulkSelectedIds={setBulkSelectedIds}
+                bulkWriting={bulkWriting}
+                bulkTagDraft={bulkTagDraft}
+                setBulkTagDraft={setBulkTagDraft}
+                bulkWorldbookId={bulkWorldbookId}
+                setBulkWorldbookId={setBulkWorldbookId}
+                worldbooks={worldbooks}
+                setWorldbooks={setWorldbooks}
+                runBulkCardPatch={runBulkCardPatch}
+                handleBulkExportCards={handleBulkExportCards}
+                handleBulkExportZip={handleBulkExportZip}
+                handleBulkDeleteCards={handleBulkDeleteCards}
+                handleBulkAddTag={handleBulkAddTag}
+                handleBulkRemoveTag={handleBulkRemoveTag}
+                showNotice={showNotice}
+              />
+            </Suspense>
           )}
         </div>
 

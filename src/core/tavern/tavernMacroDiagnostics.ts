@@ -59,6 +59,8 @@ const KNOWN_TAVERN_MACRO_NAMES = new Set([
   'api', 'isgroup', 'chartags', 'mesid', 'lastreasoning', 'ismobile', 'chatlength', 'messagecount',
   'activeworldbooks', 'defaultexpression', 'lastexpression', 'availableexpressions', 'asset', 'img',
   'hasextension', 'charversion', 'char_version', 'charcreator', 'char_creator', 'space', 'version', 'swipecount',
+  'lastusermessageid', 'lastcharmessageid', 'lorebefore', 'loreafter', 'personadescription',
+  'epoch', 'chatstartdate', 'chatstarttime', 'lastmessagedate', 'lastmessagetime',
 ]);
 
 const normalizeMacroHead = (rawInner: string): { head: string; arg: string } => {

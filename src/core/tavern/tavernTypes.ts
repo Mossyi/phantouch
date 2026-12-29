@@ -367,6 +367,8 @@ export interface TavernModelConfig {
   openAiServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
   /** Wave 70 (ST openai.js): 手动指定输出上限参数名（auto / max_tokens / max_completion_tokens） */
   openAiTokenLimitParameter?: 'auto' | 'max_tokens' | 'max_completion_tokens';
+  /** Wave 71 (ST staging): OpenAI 官方 prompt_cache_key 缓存分片亲和键 */
+  openAiPromptCacheKey?: string;
   /** Wave 69 (ST 1.20+): Gemini 2.5/3 原生 url_context 网页直读工具 */
   enableGeminiUrlContext?: boolean;
   /** Wave 69 (ST 1.20+): Gemini 多模态媒体分辨率档位（low 可省 ~70% 图片 Token） */
@@ -391,6 +393,14 @@ export interface TavernModelConfig {
   openRouterQuantizations?: string[];
   /** ST 1.19 OpenRouter 供应商不可用时是否允许自动回退（默认 true） */
   openRouterAllowFallbacks?: boolean;
+  /** Wave 71 (ST staging): OpenRouter 供应商排序偏好（price / throughput / latency） */
+  openRouterSort?: 'price' | 'throughput' | 'latency';
+  /** Wave 71 (ST staging): OpenRouter 隐私数据留存控制（deny = ZDR 零数据留存） */
+  openRouterDataCollection?: 'allow' | 'deny';
+  /** Wave 71 (ST staging): OpenRouter 严格允许供应商白名单（provider.only） */
+  openRouterOnlyProviders?: string[];
+  /** Wave 71 (ST staging): OpenRouter 自动故障转移备选模型列表（top-level models） */
+  openRouterFallbackModels?: string[];
   topK?: number;
   minP?: number;
   repetitionPenalty?: number;

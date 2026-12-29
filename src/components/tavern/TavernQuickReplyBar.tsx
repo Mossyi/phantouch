@@ -112,11 +112,13 @@ export const TavernQuickReplyBar: React.FC<TavernQuickReplyBarProps> = ({
         </div>
       )}
       <div className="flex items-center gap-1.5 overflow-x-auto px-1 scrollbar-none">
-        {activeQuickReplies.map((qr) => {
+        {activeQuickReplies.map((qr, qrIdx) => {
           const resolvedSubs = resolveQuickReplyContextSubItems(qr, allQuickReplySets);
           const hasSubMenu = resolvedSubs.length > 0;
           const isMenuOpen = openQrMenuId === qr.id;
           const qrColorCls = getQrButtonColorClass(qr.color);
+          const hotkeyNum = qrIdx < 9 ? qrIdx + 1 : null;
+          const baseTitle = qr.title || qr.message || `${qr.label}（${resolvedSubs.length} 项子菜单）`;
           return (
             <button
               key={qr.id}
@@ -130,13 +132,21 @@ export const TavernQuickReplyBar: React.FC<TavernQuickReplyBarProps> = ({
                   onQuickReplyClick(qr);
                 }
               }}
-              title={qr.title || qr.message || `${qr.label}（${resolvedSubs.length} 项子菜单）`}
+              title={hotkeyNum ? `${baseTitle}（快捷键 Alt+${hotkeyNum}）` : baseTitle}
               className={`shrink-0 rounded-full border px-2.5 py-1 text-[9.5px] font-bold shadow-xs transition active:scale-95 disabled:opacity-40 ${
                 isMenuOpen
                   ? 'border-amber-400 bg-amber-500 text-white'
                   : qrColorCls
               }`}
             >
+              {hotkeyNum && (
+                <span
+                  data-qr-hotkey-hint={hotkeyNum}
+                  className="mr-1 hidden rounded bg-black/10 px-1 font-mono text-[8px] font-black opacity-75 sm:inline"
+                >
+                  {hotkeyNum}
+                </span>
+              )}
               {qr.label}{hasSubMenu ? ' ▾' : ''}
             </button>
           );
@@ -173,9 +183,11 @@ export const TavernSlashAutocompletePopover: React.FC<TavernSlashAutocompletePop
     <div className="mb-1.5 max-h-48 overflow-y-auto rounded-2xl border border-pink-200/90 bg-white/95 p-1.5 shadow-lg backdrop-blur-md">
       <div className="flex items-center justify-between px-2 pb-1 text-[9px] font-bold text-slate-400">
         <span>
-          {items[0].kind === 'macro'
-            ? 'ST 宏 / 实时变量补全（↑↓选择 · Tab/点击填入 · Esc关闭）'
-            : '斜杠命令 / 管道实时补全（↑↓选择 · Tab/点击填入 · Esc关闭）'}
+          {items[0].kind === 'mention'
+            ? '群聊 @ 点名成员补全（↑↓选择 · Tab/点击插入 · Esc关闭）'
+            : items[0].kind === 'macro'
+              ? 'ST 宏 / 实时变量补全（↑↓选择 · Tab/点击填入 · Esc关闭）'
+              : '斜杠命令 / 管道实时补全（↑↓选择 · Tab/点击填入 · Esc关闭）'}
         </span>
         <button
           type="button"
@@ -202,7 +214,7 @@ export const TavernSlashAutocompletePopover: React.FC<TavernSlashAutocompletePop
                 isSelected ? 'bg-pink-50 ring-1 ring-pink-200' : 'hover:bg-pink-50/70'
               }`}
             >
-              <span className="font-mono text-[10.5px] font-black text-pink-600">{item.token}</span>
+              <span className={`font-mono text-[10.5px] font-black ${item.kind === 'mention' ? 'text-sky-600' : 'text-pink-600'}`}>{item.token}</span>
               <span className="truncate text-[9.5px] text-slate-500">{item.description}</span>
             </button>
           );

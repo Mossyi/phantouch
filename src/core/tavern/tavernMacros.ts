@@ -53,7 +53,12 @@ export interface TavernMacroContext {
   lastUserMessage?: string;
   lastCharMessage?: string;
   lastMessageTimestamp?: number;
+  /** Wave 71: 对话首条消息时间戳（供 {{chatStartDate}} / {{chatStartTime}} 使用） */
+  chatStartTimestamp?: number;
   lastMessageId?: number;
+  /** Wave 71: ST Macros 2.0 最新用户/角色消息楼层索引（0 起，无对应消息时返回空串） */
+  lastUserMessageId?: number;
+  lastCharMessageId?: number;
   /** Wave 49: ST 1.17–1.19 `{{chatLength}}` / `{{messageCount}}` 有效楼层总数与 `{{activeWorldbooks}}` 激活世界书名列表 */
   chatLength?: number;
   activeWorldbooks?: string[];
@@ -580,11 +585,32 @@ export const expandTavernMacros = (
   result = result.replace(/\{\{isotime\}\}/gi, () => (allowDeviceTime ? isoTimeStr : ''));
   result = result.replace(/\{\{(?:date|isodate)\}\}/gi, () => (allowDeviceTime ? dateStr : ''));
   result = result.replace(/\{\{weekday\}\}/gi, () => (allowDeviceTime ? weekdayStr : ''));
+  result = result.replace(/\{\{epoch\}\}/gi, () => (allowDeviceTime ? String(Math.floor(now.getTime() / 1000)) : ''));
+  result = result.replace(/\{\{chatStartDate\}\}/gi, () => {
+    if (!allowDeviceTime || !context.chatStartTimestamp) return '';
+    const d = new Date(context.chatStartTimestamp);
+    return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  });
+  result = result.replace(/\{\{chatStartTime\}\}/gi, () => {
+    if (!allowDeviceTime || !context.chatStartTimestamp) return '';
+    const d = new Date(context.chatStartTimestamp);
+    return Number.isNaN(d.getTime()) ? '' : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  });
+  result = result.replace(/\{\{lastMessageDate\}\}/gi, () => {
+    if (!allowDeviceTime || !context.lastMessageTimestamp) return '';
+    const d = new Date(context.lastMessageTimestamp);
+    return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  });
+  result = result.replace(/\{\{lastMessageTime\}\}/gi, () => {
+    if (!allowDeviceTime || !context.lastMessageTimestamp) return '';
+    const d = new Date(context.lastMessageTimestamp);
+    return Number.isNaN(d.getTime()) ? '' : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  });
   result = result.replace(/\{\{datetimeformat::([^}]{1,120})\}\}/gi, (_m, fmt: string) => (allowDeviceTime ? formatDateTimeSt(now, fmt) : ''));
   result = result.replace(/\{\{timeDiff::((?:(?!::)[^{}]){1,80})::([^{}]{1,80})\}\}/gi, (_m, a: string, b: string) => formatTimeDiffSt(a, b));
   result = result.replace(/\{\{(?:idle_duration|idleDuration)\}\}/gi, () => (allowDeviceTime ? formatIdleDuration(now, context.lastMessageTimestamp) : ''));
 
-  if (context.persona !== undefined) result = result.replace(/\{\{persona\}\}/gi, () => context.persona || '');
+  if (context.persona !== undefined) result = result.replace(/\{\{(?:persona|personaDescription)\}\}/gi, () => context.persona || '');
   if (context.description !== undefined) result = result.replace(/\{\{(?:description|charDescription)\}\}/gi, () => context.description || '');
   if (context.personality !== undefined) result = result.replace(/\{\{(?:personality|charPersonality)\}\}/gi, () => context.personality || '');
   if (context.scenario !== undefined) result = result.replace(/\{\{(?:scenario|charScenario)\}\}/gi, () => context.scenario || '');
@@ -603,8 +629,8 @@ export const expandTavernMacros = (
   }
   if (context.personaName !== undefined) result = result.replace(/\{\{personaName\}\}/gi, () => context.personaName || userName);
   if (context.source !== undefined) result = result.replace(/\{\{source\}\}/gi, () => context.source || '');
-  if (context.wiBefore !== undefined) result = result.replace(/\{\{wiBefore\}\}/gi, () => context.wiBefore || '');
-  if (context.wiAfter !== undefined) result = result.replace(/\{\{wiAfter\}\}/gi, () => context.wiAfter || '');
+  if (context.wiBefore !== undefined) result = result.replace(/\{\{(?:wiBefore|loreBefore)\}\}/gi, () => context.wiBefore || '');
+  if (context.wiAfter !== undefined) result = result.replace(/\{\{(?:wiAfter|loreAfter)\}\}/gi, () => context.wiAfter || '');
   if (context.summary !== undefined) result = result.replace(/\{\{summary\}\}/gi, () => context.summary || '');
   if (context.bias !== undefined) result = result.replace(/\{\{bias\}\}/gi, () => context.bias || '');
   if (context.charVersion !== undefined) result = result.replace(/\{\{(?:charVersion|char_version)\}\}/gi, () => context.charVersion || '');
@@ -637,6 +663,12 @@ export const expandTavernMacros = (
   if (context.lastMessageId !== undefined) {
     result = result.replace(/\{\{lastMessageId\}\}/gi, () => String(context.lastMessageId));
     result = result.replace(/\{\{allChatRange\}\}/gi, () => `0-${context.lastMessageId}`);
+  }
+  if (context.lastUserMessageId !== undefined) {
+    result = result.replace(/\{\{lastUserMessageId\}\}/gi, () => (context.lastUserMessageId! >= 0 ? String(context.lastUserMessageId) : ''));
+  }
+  if (context.lastCharMessageId !== undefined) {
+    result = result.replace(/\{\{lastCharMessageId\}\}/gi, () => (context.lastCharMessageId! >= 0 ? String(context.lastCharMessageId) : ''));
   }
   if (context.chatLength !== undefined || context.lastMessageId !== undefined) {
     const msgTotal = context.chatLength !== undefined
@@ -1734,4 +1766,14 @@ export const TAVERN_MACRO_CATALOG: readonly TavernMacroCatalogEntry[] = [
   { id: 'charTags', category: 'character', syntax: '{{charTags}}', insertText: '{{charTags}}', label: '角色卡标签', description: 'ST 1.20 当前角色卡的全部标签列表（逗号分隔）', sampleExpr: '{{charTags}}' },
   { id: 'mesId', category: 'chat', syntax: '{{mesId}}', insertText: '{{mesId}}', label: '最新消息 ID', description: 'ST 1.20 最新一条消息的楼层索引（{{lastMessageId}} 别名）', sampleExpr: '{{mesId}}' },
   { id: 'lastReasoning', category: 'chat', syntax: '{{lastReasoning}}', insertText: '{{lastReasoning}}', label: '最新思维链', description: 'ST 1.20 读取最新一条 AI 回复的思考过程正文', sampleExpr: '{{lastReasoning}}' },
+  { id: 'lastUserMessageId', category: 'chat', syntax: '{{lastUserMessageId}}', insertText: '{{lastUserMessageId}}', label: '最新用户楼层号', description: 'ST 1.20 最新一条玩家消息的楼层索引（0 起）', sampleExpr: '{{lastUserMessageId}}' },
+  { id: 'lastCharMessageId', category: 'chat', syntax: '{{lastCharMessageId}}', insertText: '{{lastCharMessageId}}', label: '最新角色楼层号', description: 'ST 1.20 最新一条角色回复的楼层索引（0 起）', sampleExpr: '{{lastCharMessageId}}' },
+  { id: 'loreBefore', category: 'chat', syntax: '{{loreBefore}}', insertText: '{{loreBefore}}', label: '角色前世界书', description: 'ST Macros 2.0 角色定义前激活的世界书内容（wiBefore 别名）', sampleExpr: '{{loreBefore}}' },
+  { id: 'loreAfter', category: 'chat', syntax: '{{loreAfter}}', insertText: '{{loreAfter}}', label: '角色后世界书', description: 'ST Macros 2.0 角色定义后激活的世界书内容（wiAfter 别名）', sampleExpr: '{{loreAfter}}' },
+  { id: 'personaDescription', category: 'character', syntax: '{{personaDescription}}', insertText: '{{personaDescription}}', label: '玩家人设详情', description: 'ST Macros 2.0 玩家人设完整描述（persona 别名）', sampleExpr: '{{personaDescription}}' },
+  { id: 'epoch', category: 'time', syntax: '{{epoch}}', insertText: '{{epoch}}', label: 'Unix 时间戳', description: 'ST Macros 2.0 当前秒级 Unix 时间戳（受设备时间开关控制）', sampleExpr: '{{epoch}}' },
+  { id: 'chatStartDate', category: 'time', syntax: '{{chatStartDate}}', insertText: '{{chatStartDate}}', label: '会话开始日期', description: 'ST Macros 2.0 当前对话首条消息的日期（YYYY-MM-DD）', sampleExpr: '{{chatStartDate}}' },
+  { id: 'chatStartTime', category: 'time', syntax: '{{chatStartTime}}', insertText: '{{chatStartTime}}', label: '会话开始时间', description: 'ST Macros 2.0 当前对话首条消息的时间（HH:mm）', sampleExpr: '{{chatStartTime}}' },
+  { id: 'lastMessageDate', category: 'time', syntax: '{{lastMessageDate}}', insertText: '{{lastMessageDate}}', label: '末条消息日期', description: 'ST Macros 2.0 最近一条消息的日期（YYYY-MM-DD）', sampleExpr: '{{lastMessageDate}}' },
+  { id: 'lastMessageTime', category: 'time', syntax: '{{lastMessageTime}}', insertText: '{{lastMessageTime}}', label: '末条消息时间', description: 'ST Macros 2.0 最近一条消息的时间（HH:mm）', sampleExpr: '{{lastMessageTime}}' },
 ];

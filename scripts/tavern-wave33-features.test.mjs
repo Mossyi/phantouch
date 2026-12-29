@@ -134,7 +134,7 @@ test('Wave 33 #7, #8, #9: Lazy modal split, single-row thinking chip, chip bar f
   assert.ok(cardsSrc.includes('data-open-lifetime-stats="true"'));
   assert.ok(cardsSrc.includes('TavernLifetimeStatsModal'));
 
-  const apiSrc = ((fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
+  const apiSrc = ((fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenPolicyAndPresetsPanel.tsx'), 'utf8'));
   assert.ok(apiSrc.includes('data-st-official-presets-panel="true"'));
   assert.ok(apiSrc.includes('generationConfig.streamFadeIn'));
 });

@@ -132,8 +132,10 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   onClose,
 }) => {
   const [query, setQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'system' | 'user' | 'assistant'>('all');
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState(false);
+  const [copiedDryRun, setCopiedDryRun] = useState(false);
   const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'diff' | 'macros' | 'diag' | 'wi_timed' | 'cache'>(
     initialView || (snapshot ? 'wire' : 'dryrun'),
   );
@@ -172,9 +174,37 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return wireMessages;
-    return wireMessages.filter((item) => item.content.toLowerCase().includes(q) || item.role.toLowerCase().includes(q));
-  }, [wireMessages, query]);
+    return wireMessages.filter((item) => {
+      if (roleFilter !== 'all' && item.role !== roleFilter) return false;
+      if (!q) return true;
+      return item.content.toLowerCase().includes(q) || item.role.toLowerCase().includes(q);
+    });
+  }, [wireMessages, query, roleFilter]);
+
+  const allFilteredCollapsed = useMemo(
+    () => filtered.length > 0 && filtered.every((item) => collapsed[item.index] === true),
+    [filtered, collapsed],
+  );
+
+  const handleToggleCollapseAll = () => {
+    const nextState = !allFilteredCollapsed;
+    setCollapsed((prev) => {
+      const next = { ...prev };
+      for (const item of filtered) {
+        next[item.index] = nextState;
+      }
+      return next;
+    });
+  };
+
+  const handleCopyDryRunJson = async () => {
+    if (!dryRunReport) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(dryRunReport, null, 2));
+      setCopiedDryRun(true);
+      window.setTimeout(() => setCopiedDryRun(false), 1800);
+    } catch {}
+  };
 
   const totalTokens = useMemo(
     () => wireMessages.reduce((sum, item) => sum + item.tokens, 0),
@@ -375,12 +405,36 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                 </div>
                 <button
                   type="button"
+                  data-wire-toggle-all="true"
+                  onClick={handleToggleCollapseAll}
+                  className="flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  {allFilteredCollapsed ? '展开全部' : '折叠全部'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleCopyJson()}
                   className="flex shrink-0 items-center gap-1 rounded-xl border border-cyan-200 bg-white px-2.5 py-1.5 text-[10px] font-black text-cyan-700 hover:bg-cyan-50"
                 >
                   {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
                   {copied ? '已复制' : '复制 JSON'}
                 </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1" data-wire-role-filter="true">
+                {(['all', 'system', 'user', 'assistant'] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setRoleFilter(r)}
+                    className={`rounded-lg border px-2 py-0.5 text-[9.5px] font-bold transition ${
+                      roleFilter === r
+                        ? 'border-cyan-400 bg-cyan-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {r === 'all' ? `全部 (${wireMessages.length})` : r}
+                  </button>
+                ))}
               </div>
               {wireMessages.length > 0 && (
                 <div className="space-y-1.5 rounded-xl border border-cyan-100 bg-white/90 p-2">
@@ -639,15 +693,26 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                           {isNearLimit ? '⚠️ 已逼近上下文窗口上限，建议开启记忆摘要或裁剪历史轮数。' : '当前上下文窗口余量充足，不会触发强裁。'}
                         </div>
                       </div>
-                      {onRefreshDryRun && (
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={onRefreshDryRun}
-                          className="shrink-0 rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50"
+                          data-copy-dryrun-json="true"
+                          onClick={() => void handleCopyDryRunJson()}
+                          className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50"
                         >
-                          重新预演
+                          {copiedDryRun ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                          {copiedDryRun ? '已复制' : '复制 JSON'}
                         </button>
-                      )}
+                        {onRefreshDryRun && (
+                          <button
+                            type="button"
+                            onClick={onRefreshDryRun}
+                            className="shrink-0 rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50"
+                          >
+                            重新预演
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="flex h-3 w-full overflow-hidden rounded-full bg-white border border-slate-200">
                       {dryRunReport.segments.filter((s) => s.tokens > 0).map((seg) => (

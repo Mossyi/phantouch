@@ -116,12 +116,8 @@ import {
   SILICONFLOW_QWEN_IMAGE_SIZES,
   isSiliconflowImageEditModel,
 } from '../../core/tavern/tavernImageModels';
-import {
-  DZMMApiClient,
-  DZMM_API_SETTINGS_URL,
-  DZMM_CARD_CHAT_BASE_URL,
-} from '../../core/tavern/dzmmApiClient';
-import { fetchLocalSdResourceCatalog } from '../../core/tavern/tavernImageGenerator';
+const DZMM_API_SETTINGS_URL = 'https://www.dzmm.ai/settings/api';
+const DZMM_CARD_CHAT_BASE_URL = 'https://api.sillytraven.dev/api/xiaoshuoai/ext/v2';
 import {
   Check,
   ChevronDown,
@@ -275,6 +271,7 @@ export const TavernApiTab: React.FC = () => {
     setModelsLoading(true);
     setModelMessage(null);
     try {
+      const { DZMMApiClient } = await import('../../core/tavern/dzmmApiClient');
       const models = (await DZMMApiClient.listCardChatModels(controller.signal)).map((model) => model.id);
       if (controller.signal.aborted) return;
       applyOfficialModels(models);
@@ -293,7 +290,7 @@ export const TavernApiTab: React.FC = () => {
     if (config.provider !== 'dzmm' || officialModels.length > 0) return;
     const controller = new AbortController();
     setModelsLoading(true);
-    DZMMApiClient.listCardChatModels(controller.signal).then(
+    void import('../../core/tavern/dzmmApiClient').then(({ DZMMApiClient }) => DZMMApiClient.listCardChatModels(controller.signal)).then(
       (models) => {
         if (controller.signal.aborted) return;
         const ids = models.map((model) => model.id);
@@ -451,6 +448,7 @@ export const TavernApiTab: React.FC = () => {
       let protoLabel = 'System';
       if (config.provider === 'dzmm') {
         protoLabel = 'DZMM';
+        const { DZMMApiClient } = await import('../../core/tavern/dzmmApiClient');
         reply = await DZMMApiClient.chatWithCard({
           apiToken: parseApiKeyPool(config.apiKey)[0] || config.apiKey,
           model: config.model,
@@ -749,6 +747,7 @@ export const TavernApiTab: React.FC = () => {
     setLocalSdResourcesLoading(true);
     setLocalSdResourceMessage(null);
     try {
+      const { fetchLocalSdResourceCatalog } = await import('../../core/tavern/tavernImageGenerator');
       const catalog = await fetchLocalSdResourceCatalog(
         imageConfig.baseUrl,
         controller.signal,

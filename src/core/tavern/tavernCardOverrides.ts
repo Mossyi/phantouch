@@ -541,3 +541,101 @@ export const saveCardAutoPin = (
   try { localStorage.setItem(TAVERN_CARD_AUTO_PIN_KEY, JSON.stringify(map)); } catch {}
   return next;
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Wave 71: ST 1.20.2 (#6597) 单会话性格/场景/旁白显示名覆写（Per-Chat Field Overrides）
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const TAVERN_CHAT_FIELD_OVERRIDES_KEY = 'ycy_tavern_chat_field_overrides_v1';
+const MAX_CHAT_FIELD_OVERRIDE_ENTRIES = 120;
+const MAX_CHAT_FIELD_OVERRIDE_CHARS = 8_000;
+
+export interface TavernChatFieldOverrides {
+  personality?: string;
+  scenario?: string;
+  sysName?: string;
+  updatedAt: number;
+}
+
+const readChatFieldOverridesMap = (): Record<string, TavernChatFieldOverrides> => {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(TAVERN_CHAT_FIELD_OVERRIDES_KEY) || '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, TavernChatFieldOverrides> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!/^[a-zA-Z0-9_-]{1,120}::[a-zA-Z0-9_-]{1,120}$/.test(k)) continue;
+      if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const obj = v as Partial<TavernChatFieldOverrides>;
+      const personality = typeof obj.personality === 'string' && obj.personality.trim()
+        ? obj.personality.trim().slice(0, MAX_CHAT_FIELD_OVERRIDE_CHARS)
+        : undefined;
+      const scenario = typeof obj.scenario === 'string' && obj.scenario.trim()
+        ? obj.scenario.trim().slice(0, MAX_CHAT_FIELD_OVERRIDE_CHARS)
+        : undefined;
+      const sysName = typeof obj.sysName === 'string' && obj.sysName.trim()
+        ? obj.sysName.trim().slice(0, 60)
+        : undefined;
+      if (!personality && !scenario && !sysName) continue;
+      out[k] = {
+        ...(personality ? { personality } : {}),
+        ...(scenario ? { scenario } : {}),
+        ...(sysName ? { sysName } : {}),
+        updatedAt: Number.isFinite(Number(obj.updatedAt)) ? Number(obj.updatedAt) : Date.now(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+};
+
+const writeChatFieldOverridesMap = (map: Record<string, TavernChatFieldOverrides>): boolean => {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    const kept = Object.fromEntries(
+      Object.entries(map)
+        .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+        .slice(0, MAX_CHAT_FIELD_OVERRIDE_ENTRIES),
+    );
+    localStorage.setItem(TAVERN_CHAT_FIELD_OVERRIDES_KEY, JSON.stringify(kept));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const loadChatFieldOverrides = (
+  cardId?: string | null,
+  sessionId?: string | null,
+): TavernChatFieldOverrides | null => {
+  const key = makeChatSysPromptKey(cardId, sessionId);
+  if (!key) return null;
+  return readChatFieldOverridesMap()[key] || null;
+};
+
+export const saveChatFieldOverride = (
+  cardId: string | null | undefined,
+  sessionId: string | null | undefined,
+  field: 'personality' | 'scenario' | 'sysName',
+  value: string | null | undefined,
+): TavernChatFieldOverrides | null => {
+  const key = makeChatSysPromptKey(cardId, sessionId);
+  if (!key) return null;
+  const map = readChatFieldOverridesMap();
+  const prev = map[key] || { updatedAt: Date.now() };
+  const clean = typeof value === 'string'
+    ? value.trim().slice(0, field === 'sysName' ? 60 : MAX_CHAT_FIELD_OVERRIDE_CHARS)
+    : '';
+  const next: TavernChatFieldOverrides = { ...prev, updatedAt: Date.now() };
+  if (clean) next[field] = clean;
+  else delete next[field];
+  if (!next.personality && !next.scenario && !next.sysName) {
+    delete map[key];
+    writeChatFieldOverridesMap(map);
+    return null;
+  }
+  map[key] = next;
+  writeChatFieldOverridesMap(map);
+  return next;
+};

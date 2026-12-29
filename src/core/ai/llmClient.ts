@@ -41,6 +41,7 @@ import {
   type InstructTemplateId,
 } from './instructTemplates';
 
+export { describeEarlyStopWarning } from './nativeProviderAdapters';
 export type { LlmApiProtocol, LlmReasoningEffort, LlmTokenLogprob, LlmUsageStats, LlmWebCitation } from './nativeProviderAdapters';
 export type { InstructTemplateId } from './instructTemplates';
 
@@ -68,6 +69,7 @@ export interface LlmGenerationOptions {
   enableWebSearch?: boolean;
   openAiServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
   openAiTokenLimitParameter?: 'auto' | 'max_tokens' | 'max_completion_tokens';
+  openAiPromptCacheKey?: string;
   enableGeminiUrlContext?: boolean;
   geminiMediaResolution?: 'low' | 'medium' | 'high';
   requestInlineImages?: boolean;
@@ -78,8 +80,16 @@ export interface LlmGenerationOptions {
   openRouterProviders?: string[];
   /** ST 1.17 OpenRouter 供应商黑名单（provider.ignore），屏蔽限速/降智/审查节点 */
   openRouterIgnoreProviders?: string[];
+  /** Wave 71: OpenRouter 严格允许供应商白名单（provider.only） */
+  openRouterOnlyProviders?: string[];
   openRouterQuantizations?: string[];
   openRouterAllowFallbacks?: boolean;
+  /** Wave 71: OpenRouter 供应商排序策略（price / throughput / latency） */
+  openRouterSort?: 'price' | 'throughput' | 'latency';
+  /** Wave 71: OpenRouter 隐私数据留存控制（deny = ZDR 零数据留存） */
+  openRouterDataCollection?: 'allow' | 'deny';
+  /** Wave 71: OpenRouter 多模型自动故障转移列表（models） */
+  openRouterFallbackModels?: string[];
   topK?: number;
   minP?: number;
   repetitionPenalty?: number;
@@ -157,9 +167,17 @@ export const resolveOpenAiReasoningEffortForModel = (
   forResponsesApi = false,
 ): string | undefined => {
   if (!reasoningEffort || reasoningEffort === 'none') return undefined;
+  const trimmedModel = (model || '').trim();
+  // Wave 71: xAI 仅 grok-3-mini 支持 reasoning_effort，grok-4 发送会触发 HTTP 400
+  if (/(?:^|\/\/)(?:api\.)?x\.ai\b/i.test(rawUrl) && /(?:^|\/)grok-4(?:[-_.]|$)/i.test(trimmedModel)) {
+    return undefined;
+  }
+  // Wave 71: DeepSeek / 智谱 BigModel / 阿里云 DashScope Qwen3 使用专用思考字段而非 reasoning_effort
+  if (/(?:^|\/\/)api\.deepseek\.com\b/i.test(rawUrl)) return undefined;
+  if (/(?:^|\/\/)open\.bigmodel\.cn\b/i.test(rawUrl) && /glm-(?:4\.[5-9]|[5-9])/i.test(trimmedModel)) return undefined;
+  if (/(?:^|\/\/)dashscope(?:-[a-z]+)?\.aliyuncs\.com\b/i.test(rawUrl) && /qwen-?3|qwq/i.test(trimmedModel)) return undefined;
   const isOfficialOpenAi = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
   if (!isOfficialOpenAi || reasoningEffort !== 'max') return reasoningEffort;
-  const trimmedModel = (model || '').trim();
   const gptMajor = /^(?:openai\/)?gpt-(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(trimmedModel)?.[1];
   if (forResponsesApi || (gptMajor !== undefined && Number(gptMajor) >= 6)) return 'max';
   if (/^(?:openai\/)?gpt-5\.6(?:[-_.]|$)/i.test(trimmedModel)) return 'xhigh';
@@ -364,6 +382,9 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(raw.openAiTokenLimitParameter === 'auto' || raw.openAiTokenLimitParameter === 'max_tokens' || raw.openAiTokenLimitParameter === 'max_completion_tokens'
       ? { openAiTokenLimitParameter: raw.openAiTokenLimitParameter }
       : {}),
+    ...(typeof raw.openAiPromptCacheKey === 'string' && raw.openAiPromptCacheKey.trim()
+      ? { openAiPromptCacheKey: raw.openAiPromptCacheKey.trim().slice(0, 64) }
+      : {}),
     ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
     ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
       ? { geminiMediaResolution: raw.geminiMediaResolution }
@@ -394,6 +415,16 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
           )].slice(0, 12),
         }
       : {}),
+    ...(Array.isArray(raw.openRouterOnlyProviders)
+      ? (() => {
+          const list = [...new Set(
+            raw.openRouterOnlyProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 12);
+          return list.length > 0 ? { openRouterOnlyProviders: list } : {};
+        })()
+      : {}),
     ...(Array.isArray(raw.openRouterQuantizations)
       ? {
           openRouterQuantizations: [...new Set(
@@ -404,6 +435,22 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
         }
       : {}),
     ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
+    ...(raw.openRouterSort === 'price' || raw.openRouterSort === 'throughput' || raw.openRouterSort === 'latency'
+      ? { openRouterSort: raw.openRouterSort }
+      : {}),
+    ...(raw.openRouterDataCollection === 'allow' || raw.openRouterDataCollection === 'deny'
+      ? { openRouterDataCollection: raw.openRouterDataCollection }
+      : {}),
+    ...(Array.isArray(raw.openRouterFallbackModels)
+      ? (() => {
+          const list = [...new Set(
+            raw.openRouterFallbackModels
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 120)),
+          )].slice(0, 5);
+          return list.length > 0 ? { openRouterFallbackModels: list } : {};
+        })()
+      : {}),
     ...(Array.isArray(raw.excludeBodyParams)
       ? {
           excludeBodyParams: [...new Set(
@@ -460,11 +507,20 @@ export const buildAdvancedOpenAiSamplerBody = (
   if (gen.openRouterProviders && gen.openRouterProviders.length > 0) {
     openRouterProviderBlock.order = gen.openRouterProviders;
   }
+  if (gen.openRouterOnlyProviders && gen.openRouterOnlyProviders.length > 0) {
+    openRouterProviderBlock.only = gen.openRouterOnlyProviders;
+  }
   if (gen.openRouterIgnoreProviders && gen.openRouterIgnoreProviders.length > 0) {
     openRouterProviderBlock.ignore = gen.openRouterIgnoreProviders;
   }
   if (gen.openRouterQuantizations && gen.openRouterQuantizations.length > 0) {
     openRouterProviderBlock.quantizations = gen.openRouterQuantizations;
+  }
+  if (gen.openRouterSort) {
+    openRouterProviderBlock.sort = gen.openRouterSort;
+  }
+  if (gen.openRouterDataCollection) {
+    openRouterProviderBlock.data_collection = gen.openRouterDataCollection;
   }
   if (Object.keys(openRouterProviderBlock).length > 0 || gen.openRouterAllowFallbacks === false) {
     openRouterProviderBlock.allow_fallbacks = gen.openRouterAllowFallbacks !== false;
@@ -476,19 +532,37 @@ export const buildAdvancedOpenAiSamplerBody = (
   if (typeof gen.thinkingBudget === 'number' && gen.thinkingBudget >= 1024) {
     openRouterReasoning.max_tokens = Math.min(32_768, Math.round(gen.thinkingBudget));
   }
+  const openRouterFallbackList = isOpenRouter && gen.openRouterFallbackModels && gen.openRouterFallbackModels.length > 0
+    ? [...new Set([effectiveModel, ...gen.openRouterFallbackModels].filter((m): m is string => typeof m === 'string' && m.trim().length > 0))].slice(0, 6)
+    : [];
   const openRouterExtras: Record<string, unknown> = isOpenRouter
     ? {
         ...(gen.openRouterMiddleOut === 'on' ? { transforms: ['middle-out'] } : gen.openRouterMiddleOut === 'off' ? { transforms: [] } : {}),
         ...(Object.keys(openRouterProviderBlock).length > 0 ? { provider: openRouterProviderBlock } : {}),
         ...(Object.keys(openRouterReasoning).length > 0 ? { reasoning: openRouterReasoning } : {}),
+        ...(openRouterFallbackList.length > 1 ? { models: openRouterFallbackList } : {}),
       }
     : {};
   const isOfficialOpenAi = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(baseUrl);
   const openAiPromptCacheExtras: Record<string, unknown> = isOfficialOpenAi && gen.enablePromptCache
     ? {
         ...(gen.promptCacheTtl === '1h' ? { prompt_cache_retention: '24h' } : {}),
+        ...(gen.openAiPromptCacheKey ? { prompt_cache_key: gen.openAiPromptCacheKey } : {}),
       }
     : {};
+  const isMistral = /(?:^|\/\/)(?:api\.)?mistral\.ai\b/i.test(baseUrl);
+  const isDeepSeekOfficial = /(?:^|\/\/)api\.deepseek\.com\b/i.test(baseUrl);
+  const isZhipuBigModel = /(?:^|\/\/)open\.bigmodel\.cn\b/i.test(baseUrl) && /glm-(?:4\.[5-9]|[5-9])/i.test(effectiveModel || '');
+  const isDashScopeQwenThinking = /(?:^|\/\/)dashscope(?:-[a-z]+)?\.aliyuncs\.com\b/i.test(baseUrl) && /qwen-?3|qwq/i.test(effectiveModel || '');
+  const providerThinkingExtras: Record<string, unknown> = {};
+  if ((isDeepSeekOfficial || isZhipuBigModel) && gen.reasoningEffort) {
+    providerThinkingExtras.thinking = { type: gen.reasoningEffort === 'none' ? 'disabled' : 'enabled' };
+  } else if (isDashScopeQwenThinking && gen.reasoningEffort) {
+    providerThinkingExtras.enable_thinking = gen.reasoningEffort !== 'none';
+    if (gen.reasoningEffort !== 'none' && typeof gen.thinkingBudget === 'number' && gen.thinkingBudget >= 1024) {
+      providerThinkingExtras.thinking_budget = Math.min(32_768, Math.round(gen.thinkingBudget));
+    }
+  }
   const rawExpandedCustomBody = gen.customBody ? expandCustomRequestMacros(gen.customBody, macroCtx) : undefined;
   const expandedCustomBody = rawExpandedCustomBody && typeof rawExpandedCustomBody === 'object' && !Array.isArray(rawExpandedCustomBody)
     ? Object.fromEntries(
@@ -501,13 +575,14 @@ export const buildAdvancedOpenAiSamplerBody = (
   return mergeCustomBodyOverrides({
     ...openRouterExtras,
     ...openAiPromptCacheExtras,
+    ...providerThinkingExtras,
     ...(resolvedChatEffort ? { reasoning_effort: resolvedChatEffort } : {}),
     ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
   ...(!isClaude5Locked && typeof gen.topK === 'number' ? { top_k: gen.topK } : {}),
   ...(typeof gen.minP === 'number' ? { min_p: gen.minP } : {}),
   ...(typeof gen.repetitionPenalty === 'number' ? { repetition_penalty: gen.repetitionPenalty } : {}),
-  ...(typeof gen.seed === 'number' ? { seed: gen.seed } : {}),
-  ...(gen.logitBias ? { logit_bias: gen.logitBias } : {}),
+  ...(typeof gen.seed === 'number' ? (isMistral ? { random_seed: gen.seed } : { seed: gen.seed }) : {}),
+  ...(!isMistral && gen.logitBias ? { logit_bias: gen.logitBias } : {}),
   ...(typeof gen.dryMultiplier === 'number' && gen.dryMultiplier > 0 ? {
     dry_multiplier: gen.dryMultiplier,
     ...(typeof gen.dryBase === 'number' ? { dry_base: gen.dryBase } : {}),
@@ -777,10 +852,11 @@ export const convertChatMessagesToResponsesInput = (messages: any[]): Record<str
     }
     if (['system', 'developer', 'user', 'assistant'].includes(message.role)) {
       if (Array.isArray(message.content)) {
+        const textPartType = message.role === 'assistant' ? 'output_text' : 'input_text';
         const parts: Array<Record<string, unknown>> = [];
         for (const part of message.content) {
           if (part && typeof part.text === 'string' && part.text) {
-            parts.push({ type: 'input_text', text: part.text.slice(0, 500_000) });
+            parts.push({ type: textPartType, text: part.text.slice(0, 500_000) });
           } else if (part?.type === 'image_url' || part?.image_url) {
             const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
             if (typeof url === 'string' && url) parts.push({ type: 'input_image', image_url: url.slice(0, 2_000_000) });
@@ -800,8 +876,8 @@ export const convertChatMessagesToResponsesInput = (messages: any[]): Record<str
             });
           }
         }
-        const text = parts.filter((part) => part.type === 'input_text').map((part) => String(part.text || '')).join('\n');
-        input.push(parts.some((part) => part.type !== 'input_text')
+        const text = parts.filter((part) => part.type === textPartType).map((part) => String(part.text || '')).join('\n');
+        input.push(parts.some((part) => part.type !== textPartType)
           ? { role: message.role, content: parts }
           : { role: message.role, content: text.slice(0, 500_000) });
       } else {
@@ -1209,7 +1285,10 @@ export class LLMClient {
           });
         }
       } else if (msg.role === 'assistant') {
-        const prevReasoningContent = typeof (msg as any).reasoningContent === 'string' && (msg as any).reasoningContent.trim()
+        // Wave 71: DeepSeek 官方 deepseek-reasoner 跨轮历史消息携带 reasoning_content 会触发 HTTP 400
+        const stripCrossTurnReasoning = /(?:^|\/\/)api\.deepseek\.com\b/i.test(this.config.baseUrl || '')
+          && /deepseek-reasoner/i.test(this.config.model || '');
+        const prevReasoningContent = !stripCrossTurnReasoning && typeof (msg as any).reasoningContent === 'string' && (msg as any).reasoningContent.trim()
           ? String((msg as any).reasoningContent).slice(0, 500_000)
           : undefined;
         const prevReasoningDetails = normalizeReasoningDetails((msg as any).reasoningDetails);
@@ -2035,7 +2114,8 @@ export class LLMClient {
     let includeVerbosity = Boolean(this.generation.verbosity && this.generation.verbosity !== 'auto');
     let includeExtraParams = !useResponsesApi;
     let includeOpenRouterCache = !useResponsesApi && !compiledInstruct && this.generation.enablePromptCache === true;
-    let includeLogprobs = !useResponsesApi && !compiledInstruct && this.generation.enableLogprobs === true;
+    const isDeepSeekReasoner = /(?:^|\/\/)api\.deepseek\.com\b/i.test(rawUrl) && /deepseek-reasoner/i.test(this.config.model || '');
+    let includeLogprobs = !useResponsesApi && !compiledInstruct && !isDeepSeekReasoner && this.generation.enableLogprobs === true;
     let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true && (!useResponsesApi || !isArkPlanResponses);
     let includeInlineImages = !useResponsesApi && !compiledInstruct && this.generation.requestInlineImages === true;
     let swappedMaxCompletionTokens = false;
@@ -2094,6 +2174,9 @@ export class LLMClient {
             ...(responsesReasoning ? { reasoning: responsesReasoning } : {}),
             ...(isOfficialOpenAiResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
               ? { prompt_cache_retention: '24h' }
+              : {}),
+            ...(isOfficialOpenAiResp && this.generation.enablePromptCache && this.generation.openAiPromptCacheKey
+              ? { prompt_cache_key: this.generation.openAiPromptCacheKey }
               : {}),
             ...(includeVerbosity && this.generation.verbosity && this.generation.verbosity !== 'auto'
               ? { text: { verbosity: this.generation.verbosity } }
@@ -2167,7 +2250,7 @@ export class LLMClient {
         swappedMaxCompletionTokens = true;
         retried = true;
       }
-      if (!droppedTemperature && includeTemperature && isBadRequest && /temperature.*(?:unsupported|not support|only the default|does not support)/i.test(responseText)) {
+      if (!droppedTemperature && includeTemperature && isBadRequest && /temperature.*(?:unsupported|not support|only the default|only .* is allowed|does not support|not allowed|invalid)/i.test(responseText)) {
         includeTemperature = false;
         includeTopP = false;
         droppedTemperature = true;
@@ -2254,13 +2337,15 @@ export class LLMClient {
         }
       }
       const usage = extractOpenAIUsageStats(parsed?.usage, this.config.model);
-      const finishReason = normalizeLlmFinishReason(
-        useResponsesApi ? parsed?.incomplete_details?.reason : parsed?.choices?.[0]?.finish_reason,
-      );
-      if (rawMessage && (usage || finishReason)) {
+      const rawFinish = useResponsesApi
+        ? (typeof parsed?.incomplete_details?.reason === 'string' ? parsed.incomplete_details.reason : undefined)
+        : (typeof parsed?.choices?.[0]?.finish_reason === 'string' ? parsed.choices[0].finish_reason : undefined);
+      const finishReason = normalizeLlmFinishReason(rawFinish);
+      if (rawMessage && (usage || finishReason || rawFinish)) {
         rawMessage.usage = {
           ...(usage || { model: this.config.model }),
           ...(finishReason ? { finishReason } : {}),
+          ...(rawFinish ? { rawFinishReason: rawFinish } : {}),
         };
       }
       const parsedLogprobs = !useResponsesApi ? extractOpenAiLogprobs(parsed?.choices?.[0]?.logprobs) : [];
@@ -2302,6 +2387,7 @@ export class LLMClient {
     let reasoningContent = '';
     let streamedUsage: LlmUsageStats | undefined;
     let streamedFinishReason: LlmFinishReason | undefined;
+    let streamedRawFinishReason: string | undefined;
     const streamedLogprobs: LlmTokenLogprob[] = [];
     const streamedInlineImages: string[] = [];
     const streamedCitations: LlmWebCitation[] = [];
@@ -2331,6 +2417,7 @@ export class LLMClient {
         if (eventUsage) streamedUsage = { ...(streamedUsage || {}), ...eventUsage };
         const choice0 = parsed?.choices?.[0];
         if (choice0?.finish_reason) {
+          streamedRawFinishReason = String(choice0.finish_reason).trim() || streamedRawFinishReason;
           streamedFinishReason = normalizeLlmFinishReason(choice0.finish_reason) ?? streamedFinishReason;
         }
         if (choice0?.logprobs && streamedLogprobs.length < 400) {
@@ -2497,7 +2584,8 @@ export class LLMClient {
     let includeStreamOptions = !compiledInstruct;
     let includeExtraParams = true;
     let includeOpenRouterCache = !compiledInstruct && this.generation.enablePromptCache === true;
-    let includeLogprobs = !compiledInstruct && this.generation.enableLogprobs === true;
+    const isDeepSeekReasonerStream = /(?:^|\/\/)api\.deepseek\.com\b/i.test(rawUrl) && /deepseek-reasoner/i.test(this.config.model || '');
+    let includeLogprobs = !compiledInstruct && !isDeepSeekReasonerStream && this.generation.enableLogprobs === true;
     let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true;
     let includeInlineImages = !compiledInstruct && this.generation.requestInlineImages === true;
     let droppedStop = false;
@@ -2583,7 +2671,7 @@ export class LLMClient {
         swappedMaxCompletionTokens = true;
         retried = true;
       }
-      if (!droppedTemperature && includeTemperature && isBadRequest && /temperature.*(?:unsupported|not support|only the default|does not support)/i.test(responseText)) {
+      if (!droppedTemperature && includeTemperature && isBadRequest && /temperature.*(?:unsupported|not support|only the default|only .* is allowed|does not support|not allowed|invalid)/i.test(responseText)) {
         includeTemperature = false;
         includeTopP = false;
         droppedTemperature = true;
@@ -2675,10 +2763,11 @@ export class LLMClient {
         ...(tool_calls.length > 0 ? { tool_calls } : {}),
         ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
         ...(reasoning_details.length > 0 ? { reasoning_details } : {}),
-        ...(streamedUsage || streamedFinishReason ? {
+        ...(streamedUsage || streamedFinishReason || streamedRawFinishReason ? {
           usage: {
             ...(streamedUsage || { model: this.config.model }),
             ...(streamedFinishReason ? { finishReason: streamedFinishReason } : {}),
+            ...(streamedRawFinishReason ? { rawFinishReason: streamedRawFinishReason } : {}),
           },
         } : {}),
         ...(streamedCitations.length > 0 ? { citations: streamedCitations } : {}),
@@ -2705,7 +2794,10 @@ export class LLMClient {
         onTextDelta(cleanedFallback);
       }
       const fallbackUsage = extractOpenAIUsageStats(parsedFallback?.usage, this.config.model);
-      const fallbackFinish = normalizeLlmFinishReason(fallbackChoice?.finish_reason);
+      const fallbackRawFinish = typeof fallbackChoice?.finish_reason === 'string' && fallbackChoice.finish_reason.trim()
+        ? fallbackChoice.finish_reason.trim()
+        : undefined;
+      const fallbackFinish = normalizeLlmFinishReason(fallbackRawFinish);
       const fallbackLogprobs = extractOpenAiLogprobs(fallbackChoice?.logprobs);
       const fallbackCitations = extractOpenAiCitations(fallbackMessage);
       const fallbackInlineImages = extractOpenAiInlineImages(fallbackMessage);
@@ -2718,10 +2810,11 @@ export class LLMClient {
         ...(Array.isArray(fallbackMessage?.tool_calls) ? { tool_calls: fallbackMessage.tool_calls } : {}),
         ...(fallbackReasoning ? { reasoning_content: fallbackReasoning } : {}),
         ...(Array.isArray(fallbackMessage?.reasoning_details) ? { reasoning_details: fallbackMessage.reasoning_details } : {}),
-        ...(fallbackUsage || fallbackFinish ? {
+        ...(fallbackUsage || fallbackFinish || fallbackRawFinish ? {
           usage: {
             ...(fallbackUsage || { model: this.config.model }),
             ...(fallbackFinish ? { finishReason: fallbackFinish } : {}),
+            ...(fallbackRawFinish ? { rawFinishReason: fallbackRawFinish } : {}),
           },
         } : {}),
         ...(fallbackCitations.length > 0 ? { citations: fallbackCitations } : {}),
@@ -2846,6 +2939,9 @@ export class LLMClient {
     let resp!: Response;
     let responseText = '';
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      // Wave 71: 每次重试前重置 SSE 解析器与错误状态，防止上次 400 响应体残渣污染重试流
+      sse = createSseParser(consumeEvent);
+      streamError = '';
       const streamTools: Record<string, unknown>[] = [
         ...activeResponsesTools,
         ...(includeStreamWebSearch ? [{ type: 'web_search_preview' }] : []),
@@ -2863,6 +2959,9 @@ export class LLMClient {
         ...(isOfficialOpenAiStreamResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
           ? { prompt_cache_retention: '24h' }
           : {}),
+        ...(isOfficialOpenAiStreamResp && this.generation.enablePromptCache && this.generation.openAiPromptCacheKey
+          ? { prompt_cache_key: this.generation.openAiPromptCacheKey }
+          : {}),
         ...(includeStreamVerbosity && this.generation.verbosity && this.generation.verbosity !== 'auto'
           ? { text: { verbosity: this.generation.verbosity } }
           : {}),
@@ -2872,6 +2971,7 @@ export class LLMClient {
         mergeCustomBodyOverrides(baseStreamResponsesBody, streamResponsesCustomBody),
         this.generation.excludeBodyParams,
       );
+      const responsesProviderLabel = isArkPlanStreamResp ? '火山方舟 Responses' : (isOfficialOpenAiStreamResp ? 'OpenAI Responses' : 'Responses API');
       const streamResult = await fetchTextStreamWithTimeout(
         url,
         {
@@ -2885,14 +2985,14 @@ export class LLMClient {
           signal,
         },
         consumeChunk,
-        { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: '火山方舟流式请求超过 90 秒' },
+        { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: `${responsesProviderLabel} 流式请求超过 90 秒` },
       );
       resp = streamResult.response;
       responseText = streamResult.text;
       if (resp.ok) break;
       const isBad = resp.status === 400 || resp.status === 422;
       let retried = false;
-      if (includeStreamTemp && isBad && /(?:temperature|top_p).*(?:unsupported|not support|only the default|does not support|not allowed|invalid)/i.test(responseText)) {
+      if (includeStreamTemp && isBad && /(?:temperature|top_p).*(?:unsupported|not support|only the default|only .* is allowed|does not support|not allowed|invalid)/i.test(responseText)) {
         includeStreamTemp = false;
         retried = true;
       }
@@ -2907,19 +3007,20 @@ export class LLMClient {
       if (!retried || reply.length > 0) break;
     }
     sse.flush();
+    const responsesErrLabel = isArkPlanStreamResp ? '火山方舟 Responses' : (isOfficialOpenAiStreamResp ? 'OpenAI Responses' : 'Responses API');
     if (!resp.ok) {
       let errMsg = responseText.slice(0, 2000);
       try {
         const parsedError = JSON.parse(responseText);
         errMsg = typeof parsedError?.error?.message === 'string' ? parsedError.error.message.slice(0, 2000) : errMsg;
       } catch {}
-      const err = new Error(`火山方舟 Responses 请求失败 (${resp.status}): ${errMsg}`);
+      const err = new Error(`${responsesErrLabel} 请求失败 (${resp.status}): ${errMsg}`);
       (err as any).status = resp.status;
-      const retryAfter = resp.headers?.get?.('retry-after');
-      if (retryAfter) (err as any).retryAfterMs = retryAfter;
+      const retryAfterMs = parseRetryAfterHeaderMs(resp.headers);
+      if (retryAfterMs !== undefined) (err as any).retryAfterMs = retryAfterMs;
       throw err;
     }
-    if (streamError) throw new LlmStreamInterrupted(`火山方舟 Responses 请求失败: ${streamError}`,
+    if (streamError) throw new LlmStreamInterrupted(`${responsesErrLabel} 请求失败: ${streamError}`,
       stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill), Boolean(reply || streamedOutput.size));
 
     if (!completedResponse && streamedOutput.size === 0) {
@@ -2936,8 +3037,11 @@ export class LLMClient {
     const content = stripCustomHiddenTags(rawContent, callCtx.hiddenOutputTags, false, callCtx.assistantPrefill);
     if (rawContent !== reply && content) onTextDelta(content);
     const respUsage = extractOpenAIUsageStats(completedResponse?.usage, this.config.model);
+    const rawRespFinish = typeof completedResponse?.incomplete_details?.reason === 'string'
+      ? completedResponse.incomplete_details.reason
+      : undefined;
     const respFinish = normalizeLlmFinishReason(
-      completedResponse?.incomplete_details?.reason
+      rawRespFinish
       ?? (completedResponse?.status === 'completed' ? 'stop' : undefined),
     );
     const mergedReasoning = (normalized.reasoning_content || streamedReasoning).trim();
@@ -2946,10 +3050,11 @@ export class LLMClient {
       content,
       raw_content: rawContent,
       ...(mergedReasoning ? { reasoning_content: mergedReasoning } : {}),
-      ...(respUsage || respFinish ? {
+      ...(respUsage || respFinish || rawRespFinish ? {
         usage: {
           ...(respUsage || { model: this.config.model }),
           ...(respFinish ? { finishReason: respFinish } : {}),
+          ...(rawRespFinish ? { rawFinishReason: rawRespFinish } : {}),
         },
       } : {}),
     };

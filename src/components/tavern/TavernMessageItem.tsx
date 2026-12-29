@@ -144,6 +144,7 @@ export interface TavernMessageItemProps {
   onEditPrivateNote?: (msg: ChatMsg) => void;
   onRewriteMessage?: (msg: ChatMsg) => void;
   onToggleContextPin?: (msg: ChatMsg) => void;
+  onToggleHideMessage?: (msgId: string) => void;
   collapseNewlines?: boolean;
   autoFixMarkdown?: boolean;
   chatDisplayMode?: TavernChatDisplayMode;
@@ -358,6 +359,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onEditPrivateNote,
   onRewriteMessage,
   onToggleContextPin,
+  onToggleHideMessage,
   collapseNewlines = false,
   autoFixMarkdown = true,
   chatDisplayMode = 'bubbles',
@@ -638,7 +640,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 : '✨ 松手重摇')}
           </div>
         )}
-        {(isDocumentMode || (showMessageIds && typeof floorIndex === 'number') || (showTimestamps && Boolean(msg.timestamp))) && !showImmersive && (
+        {(isDocumentMode || (showMessageIds && typeof floorIndex === 'number') || (showTimestamps && Boolean(msg.timestamp)) || (showMessageTokenCount && isUser)) && !showImmersive && (
           <div className="flex items-center justify-between gap-2 text-[9.5px] text-slate-500">
             <div className="flex items-center gap-1.5 min-w-0">
               {isDocumentMode && !hideChatAvatars && !isUser && (
@@ -687,9 +689,21 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           </div>
         )}
         {msg.hiddenFromAi && (
-          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[8.5px] font-bold ${showImmersive ? 'bg-white/10 text-rose-200 border border-white/15' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
-            <EyeOff className="h-2.5 w-2.5" />已对 AI 隐藏（不计入上下文）
-          </span>
+          onToggleHideMessage ? (
+            <button
+              type="button"
+              onClick={() => onToggleHideMessage(msg.id)}
+              title="点击恢复本楼层对 AI 可见"
+              data-msg-unhide-badge="true"
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[8.5px] font-bold transition ${showImmersive ? 'bg-white/10 text-rose-200 border border-white/15 hover:bg-white/20' : 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-emerald-50 hover:border-emerald-200 hover:text-emerald-700'}`}
+            >
+              <EyeOff className="h-2.5 w-2.5" />已对 AI 隐藏 · 点击恢复
+            </button>
+          ) : (
+            <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[8.5px] font-bold ${showImmersive ? 'bg-white/10 text-rose-200 border border-white/15' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
+              <EyeOff className="h-2.5 w-2.5" />已对 AI 隐藏（不计入上下文）
+            </span>
+          )
         )}
         {msg.isOOC && <span className="text-[9px] font-mono text-cyan-700 block mb-0.5">[OOC 戏外发言]</span>}
         {msg.isSeseBoosted && <span className="text-[9px] font-mono text-pink-600 font-bold block mb-0.5">🔥 [狂暴瑟瑟增强回复]</span>}
@@ -1683,6 +1697,22 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     }`}
                   >
                     📌 {msg.pinnedToContext ? '已钉' : '钉记忆'}
+                  </button>
+                )}
+                {onToggleHideMessage && (
+                  <button
+                    type="button"
+                    data-msg-hide-toggle="true"
+                    onClick={() => { setShowMoreActions(false); onToggleHideMessage(msg.id); }}
+                    aria-label={msg.hiddenFromAi ? '恢复对 AI 可见' : '对 AI 隐藏本楼'}
+                    title={msg.hiddenFromAi ? '恢复本楼层对 AI 可见（重新纳入上下文）' : '对 AI 隐藏本楼层（本地保留展示，但不发给模型省 Token）'}
+                    className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+                      msg.hiddenFromAi
+                        ? (showImmersive ? 'bg-amber-400/25 text-amber-200' : 'bg-amber-50 text-amber-700')
+                        : (showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-slate-700')
+                    }`}
+                  >
+                    {msg.hiddenFromAi ? '👁️ 恢复可见' : '🙈 隐藏楼层'}
                   </button>
                 )}
                 {!isUser && onEditThinking && (

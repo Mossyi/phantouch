@@ -214,6 +214,23 @@ export interface TavernSlashScriptHost {
   triggerGroupMember?: (target: string) => Promise<string> | string;
   /** ST 1.19 `/getmessage`：读取指定楼层正文（负数倒数，默认 -1） */
   getMessageContent?: (index: number) => string;
+  /** Wave 71 `/messages`：按楼层区间/角色/可见性批量读取多条消息正文 */
+  getMessagesRange?: (opts: {
+    range?: string;
+    names?: boolean;
+    role?: 'user' | 'assistant' | 'system';
+    hidden?: boolean;
+  }) => string;
+  /** Wave 71 (ST 1.20.2 #6597) 读写/清除单会话字段覆写（personality / scenario / sysName） */
+  manageChatFieldOverride?: (
+    field: 'personality' | 'scenario' | 'sysName',
+    action: 'get' | 'set' | 'clear',
+    value?: string,
+  ) => string;
+  /** Wave 71: 读取当前会话系统提示词覆写原文 */
+  getChatSystemPromptOverrideText?: () => string;
+  /** Wave 71: 读取当前会话示例对话覆写原文 */
+  getChatExampleOverrideText?: () => string;
   /** ST 1.19 `/mes-edit`：原地改写指定楼层正文 */
   editMessageContent?: (index: number, nextContent: string) => string;
   /** Wave 47 `/mes-edit-reasoning`：原地修改、补写或清空指定楼层思维链（`<think>`） */
@@ -255,6 +272,7 @@ export interface TavernSlashScriptHost {
     content?: string;
     enabled?: boolean;
     constant?: boolean;
+    vectorized?: boolean;
     keywords?: string[];
     order?: number;
   }) => string;
@@ -2020,6 +2038,102 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'match': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['find', 'pattern', 'regex', 'group', 'flags']));
+        const rawPattern = named.find ?? named.pattern ?? named.regex ?? '';
+        const patternSpec = rawPattern && !rawPattern.startsWith('/') && named.flags
+          ? `/${rawPattern}/${named.flags}`
+          : rawPattern;
+        const source = (stripSurroundingQuotes(positional) || state.pipe).slice(0, 50_000);
+        const re = parseRegexPatternSpec(patternSpec);
+        if (!re) {
+          state.pipe = '';
+          break;
+        }
+        if (re.global) {
+          const allMatches = [...source.matchAll(re)].map((m) => (
+            named.group !== undefined && Number.isInteger(Number(named.group))
+              ? (m[Number(named.group)] ?? '')
+              : m[0]
+          ));
+          state.pipe = allMatches.length > 0 ? JSON.stringify(allMatches) : '';
+        } else {
+          const m = source.match(re);
+          if (!m) {
+            state.pipe = '';
+          } else if (named.group !== undefined && Number.isInteger(Number(named.group))) {
+            state.pipe = m[Number(named.group)] ?? '';
+          } else if (m.length > 1) {
+            state.pipe = JSON.stringify(Array.from(m));
+          } else {
+            state.pipe = m[0] || '';
+          }
+        }
+        break;
+      }
+
+      case 'test': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['left', 'right', 'rule', 'op']));
+        const left = named.left !== undefined ? stripSurroundingQuotes(named.left) : state.pipe;
+        const right = named.right !== undefined ? stripSurroundingQuotes(named.right) : stripSurroundingQuotes(positional || '');
+        const rule = String(named.rule || named.op || 'eq').trim().toLowerCase();
+        const numL = Number(left);
+        const numR = Number(right);
+        const bothNum = left.trim() !== '' && right.trim() !== '' && Number.isFinite(numL) && Number.isFinite(numR);
+        let ok = false;
+        switch (rule) {
+          case 'eq':
+          case '==':
+          case '===':
+            ok = bothNum ? numL === numR : left === right;
+            break;
+          case 'neq':
+          case '!=':
+          case '!==':
+            ok = bothNum ? numL !== numR : left !== right;
+            break;
+          case 'gt':
+          case '>':
+            ok = bothNum ? numL > numR : left > right;
+            break;
+          case 'gte':
+          case '>=':
+            ok = bothNum ? numL >= numR : left >= right;
+            break;
+          case 'lt':
+          case '<':
+            ok = bothNum ? numL < numR : left < right;
+            break;
+          case 'lte':
+          case '<=':
+            ok = bothNum ? numL <= numR : left <= right;
+            break;
+          case 'in': {
+            const list = parseSlashStringList(right);
+            ok = list.includes(left) || right.includes(left);
+            break;
+          }
+          case 'nin': {
+            const list = parseSlashStringList(right);
+            ok = !list.includes(left) && !right.includes(left);
+            break;
+          }
+          case 'contains':
+          case 'includes':
+            ok = left.includes(right);
+            break;
+          case 'not_contains':
+          case 'not_includes':
+            ok = !left.includes(right);
+            break;
+          default:
+            ok = left === right;
+            break;
+        }
+        state.pipe = ok ? 'true' : 'false';
+        break;
+      }
+
       case 'trim': {
         state.pipe = (stripSurroundingQuotes(arg) || state.pipe).trim();
         break;
@@ -2088,6 +2202,7 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'uniq':
       case 'unique': {
         const src = stripSurroundingQuotes(arg) || state.pipe;
         const list = parseSlashStringList(src);
@@ -2565,23 +2680,106 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'main-prompt-override':
       case 'sysprompt-override': {
-        const { named, positional } = parseNamedArgsAndRest(arg);
-        const rawMode = String(named.mode || 'append').trim().toLowerCase();
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['mode', 'clear']));
+        const rawMode = String(named.mode || (cmd === 'main-prompt-override' ? 'replace' : 'append')).trim().toLowerCase();
         const mode: 'replace' | 'append' = rawMode === 'replace' ? 'replace' : 'append';
+        const isClear = ['true', '1', 'on'].includes(String(named.clear || '').trim().toLowerCase());
         const body = stripSurroundingQuotes(positional || '').trim();
         if (host.setChatSystemPromptOverride) {
-          if (!body || body.toLowerCase() === 'clear' || body === '清空') {
+          if (isClear || body.toLowerCase() === 'clear' || body === '清空') {
             const summary = host.setChatSystemPromptOverride(null, mode);
             state.pipe = '';
             if (isStandaloneSingle) host.notice(summary || '已清除本会话独立系统提示词覆盖');
+          } else if (!body) {
+            const cur = host.getChatSystemPromptOverrideText ? host.getChatSystemPromptOverrideText() : '';
+            state.pipe = cur;
+            if (isStandaloneSingle) host.notice(cur ? `当前系统提示词覆写：${cur.slice(0, 120)}` : '当前会话未设置独立系统提示词覆写');
           } else {
             const summary = host.setChatSystemPromptOverride(body, mode);
             state.pipe = body;
             if (isStandaloneSingle) host.notice(summary || `已设置本会话系统提示词覆盖（${mode}）`);
           }
         } else {
-          host.notice('当前环境不支持 /sysprompt-override');
+          host.notice(`当前环境不支持 /${cmd}`);
+        }
+        break;
+      }
+
+      case 'personality-override':
+      case 'scenario-override': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['clear']));
+        const field = cmd === 'personality-override' ? 'personality' : 'scenario';
+        const fieldLabel = field === 'personality' ? '角色性格' : '剧情场景';
+        const isClear = ['true', '1', 'on'].includes(String(named.clear || '').trim().toLowerCase());
+        const body = stripSurroundingQuotes(positional || '').trim();
+        if (!host.manageChatFieldOverride) {
+          host.notice(`当前环境不支持 /${cmd}`);
+          break;
+        }
+        if (isClear || body.toLowerCase() === 'clear' || body === '清空') {
+          const res = host.manageChatFieldOverride(field, 'clear');
+          state.pipe = '';
+          if (isStandaloneSingle) host.notice(res || `已清除本会话${fieldLabel}覆写`);
+        } else if (!body) {
+          const cur = host.manageChatFieldOverride(field, 'get');
+          state.pipe = cur;
+          if (isStandaloneSingle) host.notice(cur ? `当前${fieldLabel}覆写：${cur.slice(0, 120)}` : `当前会话未设置${fieldLabel}覆写`);
+        } else {
+          const res = host.manageChatFieldOverride(field, 'set', body);
+          state.pipe = body;
+          if (isStandaloneSingle) host.notice(res || `已设置本会话${fieldLabel}覆写`);
+        }
+        break;
+      }
+
+      case 'exmes-override': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['clear', 'mode']));
+        const isClear = ['true', '1', 'on'].includes(String(named.clear || '').trim().toLowerCase());
+        const body = stripSurroundingQuotes(positional || '').trim();
+        if (!host.setChatExampleOverride) {
+          host.notice('当前环境不支持 /exmes-override');
+          break;
+        }
+        if (isClear || body.toLowerCase() === 'clear' || body === '清空') {
+          const res = host.setChatExampleOverride('clear');
+          state.pipe = '';
+          if (isStandaloneSingle) host.notice(res || '已清除本会话示例对话覆写');
+        } else if (!body) {
+          const cur = host.getChatExampleOverrideText ? host.getChatExampleOverrideText() : '';
+          state.pipe = cur;
+          if (isStandaloneSingle) host.notice(cur ? `当前示例对话覆写：${cur.slice(0, 120)}` : '当前会话未设置示例对话覆写');
+        } else {
+          const rawMode = String(named.mode || 'replace').trim().toLowerCase();
+          const mode: 'append' | 'replace' | 'disable' = rawMode === 'append' ? 'append' : (rawMode === 'disable' ? 'disable' : 'replace');
+          const res = host.setChatExampleOverride(mode, body);
+          state.pipe = body;
+          if (isStandaloneSingle) host.notice(res);
+        }
+        break;
+      }
+
+      case 'sysname': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['clear']));
+        const isClear = ['true', '1', 'on'].includes(String(named.clear || '').trim().toLowerCase());
+        const body = stripSurroundingQuotes(positional || '').trim();
+        if (!host.manageChatFieldOverride) {
+          host.notice('当前环境不支持 /sysname');
+          break;
+        }
+        if (isClear || body.toLowerCase() === 'clear' || body === '清空') {
+          const res = host.manageChatFieldOverride('sysName', 'clear');
+          state.pipe = '';
+          if (isStandaloneSingle) host.notice(res || '已恢复默认系统旁白显示名');
+        } else if (!body) {
+          const cur = host.manageChatFieldOverride('sysName', 'get');
+          state.pipe = cur;
+          if (isStandaloneSingle) host.notice(cur ? `当前旁白显示名：${cur}` : '当前使用默认旁白显示名');
+        } else {
+          const res = host.manageChatFieldOverride('sysName', 'set', body);
+          state.pipe = body;
+          if (isStandaloneSingle) host.notice(res || `已将旁白显示名设为「${body}」`);
         }
         break;
       }
@@ -3055,6 +3253,36 @@ const runPipelineSegments = async (
           if (isStandaloneSingle) host.notice(content ? content.slice(0, 140) : `第 #${idx} 楼没有内容`);
         } else {
           host.notice('当前环境不支持 /getmessage 读取楼层');
+        }
+        break;
+      }
+
+      case 'messages': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['names', 'role', 'hidden']));
+        const namesFlag = named.names === undefined
+          ? true
+          : !['off', 'false', '0'].includes(String(named.names).trim().toLowerCase());
+        const rawRole = String(named.role || '').trim().toLowerCase();
+        const roleFilter = rawRole === 'user' || rawRole === 'assistant' || rawRole === 'system'
+          ? rawRole
+          : undefined;
+        const hiddenFlag = named.hidden === undefined
+          ? undefined
+          : ['true', '1', 'on'].includes(String(named.hidden).trim().toLowerCase());
+        const rangeStr = stripSurroundingQuotes(positional || '').trim() || undefined;
+        if (host.getMessagesRange) {
+          const text = host.getMessagesRange({
+            range: rangeStr,
+            names: namesFlag,
+            role: roleFilter,
+            hidden: hiddenFlag,
+          });
+          state.pipe = text;
+          if (isStandaloneSingle) {
+            host.notice(text ? `已读取楼层文本（${text.length} 字）：${text.slice(0, 120)}` : '指定范围内没有匹配消息');
+          }
+        } else {
+          host.notice('当前环境不支持 /messages 批量读取楼层');
         }
         break;
       }
@@ -3970,14 +4198,15 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'setentryfield':
       case 'wi-set-entry': {
-        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['book', 'file', 'field', 'key', 'uid', 'entry', 'enabled', 'constant', 'order']));
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['book', 'file', 'field', 'key', 'uid', 'entry', 'enabled', 'disable', 'constant', 'vectorized', 'order']));
         const bookName = stripSurroundingQuotes(named.book || named.file || '').trim() || undefined;
         const query = stripSurroundingQuotes(named.uid || named.entry || named.key || '').trim();
         const field = String(named.field || 'content').toLowerCase();
         const rawVal = stripSurroundingQuotes(positional || state.pipe || '').trim();
         if (!query) {
-          host.notice('用法：/wi-set-entry [book=世界书名] [field=content|enabled|constant|key|order] key=<词条名> <新值>');
+          host.notice(`用法：/${cmd} [book=世界书名] [field=content|enabled|constant|vectorized|key|order] key=<词条名> <新值>`);
           break;
         }
         if (host.mutateWorldbookEntry) {
@@ -3985,8 +4214,14 @@ const runPipelineSegments = async (
           if (named.enabled !== undefined) {
             params.enabled = !['off', 'false', '0'].includes(String(named.enabled).toLowerCase());
           }
+          if (named.disable !== undefined) {
+            params.enabled = ['off', 'false', '0'].includes(String(named.disable).toLowerCase());
+          }
           if (named.constant !== undefined) {
             params.constant = ['on', 'true', '1'].includes(String(named.constant).toLowerCase());
+          }
+          if (named.vectorized !== undefined) {
+            params.vectorized = ['on', 'true', '1'].includes(String(named.vectorized).toLowerCase());
           }
           if (named.order !== undefined && Number.isFinite(Number(named.order))) {
             params.order = Math.round(Number(named.order));
@@ -3994,8 +4229,12 @@ const runPipelineSegments = async (
           if (rawVal) {
             if (field === 'enabled') {
               params.enabled = !['off', 'false', '0'].includes(rawVal.toLowerCase());
+            } else if (field === 'disable' || field === 'disabled') {
+              params.enabled = ['off', 'false', '0'].includes(rawVal.toLowerCase());
             } else if (field === 'constant') {
               params.constant = ['on', 'true', '1'].includes(rawVal.toLowerCase());
+            } else if (field === 'vectorized') {
+              params.vectorized = ['on', 'true', '1'].includes(rawVal.toLowerCase());
             } else if (field === 'key' || field === 'keys' || field === 'keywords') {
               params.keywords = parseSlashStringList(rawVal);
             } else if (field === 'order' && Number.isFinite(Number(rawVal))) {
@@ -4004,11 +4243,17 @@ const runPipelineSegments = async (
               params.content = rawVal;
             }
           }
+          // ST 1.20.2 (d22efcb8): constant 与 vectorized 激活模式严格互斥，且不改变词条原本的启用/禁用状态
+          if (params.constant === true && params.vectorized === undefined) {
+            params.vectorized = false;
+          } else if (params.vectorized === true && params.constant === undefined) {
+            params.constant = false;
+          }
           const res = host.mutateWorldbookEntry(params);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
-          host.notice('当前环境不支持 /wi-set-entry');
+          host.notice(`当前环境不支持 /${cmd}`);
         }
         break;
       }

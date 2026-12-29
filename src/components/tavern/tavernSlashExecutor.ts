@@ -128,8 +128,12 @@ import {
   pickRandomBackgroundInFolder,
 } from '../../core/tavern/tavernWallpaperFilters';
 import {
+  loadChatExampleOverride,
+  loadChatFieldOverrides,
+  loadChatSystemPromptOverride,
   resolveCardEffectiveModelConfig,
   saveChatExampleOverride,
+  saveChatFieldOverride,
   saveChatSystemPromptOverride,
 } from '../../core/tavern/tavernCardOverrides';
 import {
@@ -626,6 +630,27 @@ export const runTavernSlashExecutor = async (
           return saved
             ? `已设置本会话系统提示词覆盖（${saved.mode === 'replace' ? '完整覆写' : '追加模式'}，${saved.text.length} 字）`
             : '已清除本会话独立系统提示词覆盖';
+        },
+        getChatSystemPromptOverrideText: () => {
+          const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+          return loadChatSystemPromptOverride(activeCard.id, sessId)?.text || '';
+        },
+        getChatExampleOverrideText: () => {
+          const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+          return loadChatExampleOverride(activeCard.id, sessId)?.text || '';
+        },
+        manageChatFieldOverride: (field, action, value) => {
+          const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+          if (action === 'get') {
+            return loadChatFieldOverrides(activeCard.id, sessId)?.[field] || '';
+          }
+          if (action === 'clear') {
+            saveChatFieldOverride(activeCard.id, sessId, field, null);
+            return '';
+          }
+          const saved = saveChatFieldOverride(activeCard.id, sessId, field, value || '');
+          const label = field === 'personality' ? '性格覆写' : field === 'scenario' ? '场景覆写' : '旁白显示名';
+          return saved?.[field] ? `已更新本会话${label}（${saved[field]!.length} 字）` : `已清除本会话${label}`;
         },
         switchCharacterDescriptionVariant: async (query) => {
           const [{ findDescriptionVariantByQuery, buildCardPatchFromDescriptionVariant }, { recordCardRevision }] = await Promise.all([
@@ -1212,6 +1237,50 @@ export const runTavernSlashExecutor = async (
           if (resolved < 0 || resolved >= current.length) return '';
           return current[resolved].content || '';
         },
+        getMessagesRange: ({ range, names = true, role, hidden }) => {
+          const current = messagesRef.current;
+          if (current.length === 0) return '';
+          let start = 0;
+          let end = current.length - 1;
+          if (range && range.trim()) {
+            const cleaned = range.trim();
+            const rangeMatch = cleaned.match(/^(-?\d+)\s*-\s*(-?\d+)$/);
+            if (rangeMatch) {
+              const rawS = Number(rangeMatch[1]);
+              const rawE = Number(rangeMatch[2]);
+              start = rawS < 0 ? current.length + rawS : rawS;
+              end = rawE < 0 ? current.length + rawE : rawE;
+            } else if (/^-?\d+$/.test(cleaned)) {
+              const single = Number(cleaned);
+              start = single < 0 ? current.length + single : single;
+              end = start;
+            }
+          }
+          start = Math.max(0, Math.min(current.length - 1, start));
+          end = Math.max(0, Math.min(current.length - 1, end));
+          if (start > end) return '';
+          const lines: string[] = [];
+          for (let i = start; i <= end; i += 1) {
+            const msg = current[i];
+            if (!msg) continue;
+            if (role && msg.role !== role) continue;
+            if (hidden === true && !msg.hiddenFromAi) continue;
+            if (hidden === false && msg.hiddenFromAi) continue;
+            const body = immersiveHistoryText(msg.content || '').trim();
+            if (!body) continue;
+            if (names) {
+              const speaker = msg.role === 'user'
+                ? (store.getTavernModelConfig().userName || '你')
+                : msg.role === 'system'
+                  ? (msg.speakerName || loadChatFieldOverrides(activeCard.id, branchLibraryRef.current?.activeSessionId || 'main')?.sysName || 'System')
+                  : (msg.speakerName || activeCard.nickname || activeCard.name);
+              lines.push(`${speaker}: ${body}`);
+            } else {
+              lines.push(body);
+            }
+          }
+          return lines.join('\n\n');
+        },
         editMessageContent: (rawIdx, nextContent) => {
           if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return '角色或分支已切换，操作已取消';
           const current = messagesRef.current;
@@ -1402,12 +1471,12 @@ export const runTavernSlashExecutor = async (
           if (target.entries.length === 0) return `世界书《${target.name}》暂无词条`;
           return `《${target.name}》(${target.entries.length}条)：${target.entries.slice(0, 25).map((e) => `${e.enabled ? (e.constant ? '🔵' : '🟢') : '⚪'}${e.name || e.keywords[0] || e.id}`).join('、')}${target.entries.length > 25 ? '…' : ''}`;
         },
-        mutateWorldbookEntry: ({ query, bookName, content, enabled, constant, keywords, order }) => {
+        mutateWorldbookEntry: ({ query, bookName, content, enabled, constant, vectorized, keywords, order }) => {
           const books = loadTavernWorldbooks();
           const hit = findWorldbookEntryByQuery(books, query, { cardId: activeCard.id, bookName });
           if (!hit) return `未在世界书中找到「${query}」`;
           let updated = updateWorldbookEntryContent(books, hit.book.id, hit.entry.id, { content, enabled });
-          if (constant !== undefined || keywords !== undefined || order !== undefined) {
+          if (constant !== undefined || vectorized !== undefined || keywords !== undefined || order !== undefined) {
             updated = updated.map((b) => (
               b.id !== hit.book.id
                 ? b
@@ -1420,6 +1489,7 @@ export const runTavernSlashExecutor = async (
                         : {
                             ...e,
                             ...(constant !== undefined ? { constant } : {}),
+                            ...(vectorized !== undefined ? { vectorized } : {}),
                             ...(keywords !== undefined ? { keywords } : {}),
                             ...(order !== undefined ? { order, priority: order } : {}),
                           }

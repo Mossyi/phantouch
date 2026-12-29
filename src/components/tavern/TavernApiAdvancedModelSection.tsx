@@ -141,6 +141,18 @@ export const TavernApiAdvancedModelSection: React.FC<Record<string, any>> = ({
                               <option value="max_completion_tokens">强制 max_completion_tokens</option>
                             </select>
                           </div>
+                          {config.enablePromptCache === true && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold">OpenAI 缓存亲和键 (prompt_cache_key):</span>
+                              <input
+                                type="text"
+                                value={config.openAiPromptCacheKey || ''}
+                                onChange={(e) => setConfig({ ...config, openAiPromptCacheKey: e.target.value.trim().slice(0, 64) || undefined })}
+                                placeholder="可选，如 my-rp-session"
+                                className="w-40 rounded-lg border border-indigo-200 bg-white px-2 py-0.5 font-mono text-[10px] text-indigo-900"
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                       {(config.protocol || 'openai') === 'gemini' && (
@@ -262,6 +274,55 @@ export const TavernApiAdvancedModelSection: React.FC<Record<string, any>> = ({
                               onChangeValues={(list) => setConfig((prev: any) => ({ ...prev, openRouterIgnoreProviders: list.length > 0 ? list : undefined }))}
                               placeholder="例如：Azure, Novita"
                               className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] text-slate-800"
+                            />
+                          </label>
+                          <label className="block text-[10px] font-bold text-indigo-900">
+                            OpenRouter 严格白名单供应商 (only)
+                            <DelimitedListInput
+                              values={config.openRouterOnlyProviders}
+                              splitRegex={/[,，]+/}
+                              maxItems={12}
+                              maxItemLength={48}
+                              onChangeValues={(list) => setConfig((prev: any) => ({ ...prev, openRouterOnlyProviders: list.length > 0 ? list : undefined }))}
+                              placeholder="留空不限；如：Anthropic, Google"
+                              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] text-slate-800"
+                            />
+                          </label>
+                          <label className="block text-[10px] font-bold text-indigo-900">
+                            OpenRouter 路由排序策略 (sort)
+                            <select
+                              value={config.openRouterSort || ''}
+                              onChange={(event) => setConfig({ ...config, openRouterSort: (event.target.value || undefined) as any })}
+                              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-800"
+                            >
+                              <option value="">默认（均衡）</option>
+                              <option value="price">price（优先低价）</option>
+                              <option value="throughput">throughput（优先高吞吐）</option>
+                              <option value="latency">latency（优先低首字延迟）</option>
+                            </select>
+                          </label>
+                          <label className="block text-[10px] font-bold text-indigo-900">
+                            OpenRouter 隐私数据留存 (data_collection)
+                            <select
+                              value={config.openRouterDataCollection || ''}
+                              onChange={(event) => setConfig({ ...config, openRouterDataCollection: (event.target.value || undefined) as any })}
+                              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-800"
+                            >
+                              <option value="">默认（由账号设定）</option>
+                              <option value="deny">deny（零数据留存 ZDR · 隐私优先）</option>
+                              <option value="allow">allow（允许留存以解锁更多节点）</option>
+                            </select>
+                          </label>
+                          <label className="block text-[10px] font-bold text-indigo-900 sm:col-span-2">
+                            OpenRouter 多模型自动故障转移列表 (models)
+                            <DelimitedListInput
+                              values={config.openRouterFallbackModels}
+                              splitRegex={/[,，\n]+/}
+                              maxItems={5}
+                              maxItemLength={120}
+                              onChangeValues={(list) => setConfig((prev: any) => ({ ...prev, openRouterFallbackModels: list.length > 0 ? list : undefined }))}
+                              placeholder="主模型 429/5xx 时按顺序自动回退，如：anthropic/claude-sonnet-4, google/gemini-2.5-pro"
+                              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800"
                             />
                           </label>
                           <label className="block text-[10px] font-bold text-indigo-900">

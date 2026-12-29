@@ -876,8 +876,11 @@ export function buildContinuationInstruction(truncatedContent: string): string {
 export type TavernReasoningTemplateId =
   | 'auto'
   | 'think_xml'
+  | 'think_xml_compact'
   | 'thinking_xml'
   | 'thought_xml'
+  | 'gemma4'
+  | 'openai_harmony'
   | 'bracket_thought'
   | 'thinking_process'
   | 'custom';
@@ -892,8 +895,11 @@ export interface TavernReasoningTemplate {
 export const TAVERN_REASONING_TEMPLATES: TavernReasoningTemplate[] = [
   { id: 'auto', label: '自动识别全部常见标签（推荐）', prefix: '', suffix: '' },
   { id: 'think_xml', label: 'DeepSeek / Qwen (<think>...</think>)', prefix: '<think>', suffix: '</think>' },
+  { id: 'think_xml_compact', label: 'ST 1.20 紧凑无换行 (<think>...</think>)', prefix: '<think>', suffix: '</think>' },
   { id: 'thinking_xml', label: 'Claude (<thinking>...</thinking>)', prefix: '<thinking>', suffix: '</thinking>' },
   { id: 'thought_xml', label: 'Gemini (<thought>...</thought>)', prefix: '<thought>', suffix: '</thought>' },
+  { id: 'gemma4', label: 'Gemma 4 (<|channel>thought...<channel|>)', prefix: '<|channel>thought', suffix: '<channel|>' },
+  { id: 'openai_harmony', label: 'OpenAI Harmony (<|channel|>analysis → final)', prefix: '<|channel|>analysis<|message|>', suffix: '<|end|><|start|>assistant<|channel|>final<|message|>' },
   { id: 'bracket_thought', label: '方括号 ([Thought]...[/Thought])', prefix: '[Thought]', suffix: '[/Thought]' },
   { id: 'thinking_process', label: '纯文本段落 (Thinking Process: ...)', prefix: 'Thinking Process:', suffix: '\n\n' },
   { id: 'custom', label: '自定义起止分隔符', prefix: '', suffix: '' },

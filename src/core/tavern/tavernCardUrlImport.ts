@@ -17,7 +17,7 @@ import { capacitorSafePublicHttpsGet, validateSafePublicHttpsUrl } from './taver
 export const MAX_CARD_URL_IMPORT_BYTES = 15 * 1024 * 1024;
 const CARD_URL_IMPORT_TIMEOUT_MS = 20_000;
 
-export type DetectedCardBinaryFormat = 'png' | 'zip' | 'json' | null;
+export type DetectedCardBinaryFormat = 'png' | 'webp' | 'zip' | 'json' | null;
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -39,6 +39,14 @@ export const detectCardFormatFromBytes = (
 ): DetectedCardBinaryFormat => {
   if (!bytes || bytes.length === 0) return null;
   if (hasPrefix(bytes, PNG_MAGIC)) return 'png';
+  // WebP (RIFF....WEBP)
+  if (
+    bytes.length >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'webp';
+  }
   // ZIP (PK\x03\x04) covers .charx / .byaf / .zip
   if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05)) {
     return 'zip';
@@ -126,7 +134,7 @@ const parseCardWithFormat = async (
     if (preview.startsWith('<!doctype') || preview.startsWith('<html') || preview.startsWith('<svg')) {
       throw new Error('该链接返回的是网页或 SVG，而非角色卡直链。请复制 PNG / JSON / CHARX 原文件直链地址。');
     }
-    throw new Error('无法识别的角色卡格式：仅支持 PNG (V2/V3)、JSON、.charx 或 .byaf 直链');
+    throw new Error('无法识别的角色卡格式：仅支持 PNG / WebP (V2/V3)、JSON、.charx 或 .byaf 直链');
   }
 
   if (format === 'json') {
@@ -137,6 +145,11 @@ const parseCardWithFormat = async (
   }
 
   const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  if (format === 'webp') {
+    const card = await TavernCardParser.parseWebpCardFromBuffer(buf, fileNameFromUrl(options.url || '', 'webp'));
+    if (!card) throw new Error('WebP 中未发现有效的 EXIF/XMP 角色卡元数据');
+    return { card, format };
+  }
   if (format === 'png') {
     if (bytes.byteLength <= MAX_PNG_CARD_BYTES) {
       const embeddedJson = await TavernCardParser.readEmbeddedCharacterJsonAsync(buf);
@@ -244,7 +257,7 @@ export const fetchCharacterCardFromUrl = async (
         response = await fetch(finalUrl, {
           method: 'GET', mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
           redirect: 'manual',
-          headers: { Accept: 'image/png,application/json,application/zip,application/octet-stream,*/*;q=0.5' },
+          headers: { Accept: 'image/png,image/webp,application/json,application/zip,application/octet-stream,*/*;q=0.5' },
           signal: controller.signal,
         });
         if (response.type === 'opaqueredirect' || response.redirected) {

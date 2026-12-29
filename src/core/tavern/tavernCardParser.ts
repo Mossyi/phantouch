@@ -25,6 +25,7 @@ import {
   MAX_PNG_CARD_BYTES,
   embedCardMetadataIntoPng,
   extractPngCardTextChunks,
+  extractWebpCardPayload,
   parseZipEntries,
 } from './zipAndPngUtils';
 import {
@@ -963,6 +964,51 @@ export class TavernCardParser {
       console.error('PNG 角色卡解析异常:', e);
       return null;
     }
+  }
+
+  /**
+   * Wave 71 (ST `character-card-parser.js` 对齐):
+   * 从 WebP 字节流解析原生角色卡（读取 EXIF UserComment / XMP 元数据，兼容 Chub / RisuRealm 动图卡）。
+   */
+  static async parseWebpCardFromBuffer(
+    buffer: ArrayBuffer,
+    fileName = 'card.webp',
+  ): Promise<TavernCharacterCard | null> {
+    if (buffer.byteLength > MAX_PNG_CARD_BYTES) throw new Error('WebP 角色卡不能超过 10 MB');
+    try {
+      const rawPayload = extractWebpCardPayload(buffer);
+      if (!rawPayload) return null;
+      let jsonText = rawPayload.trim();
+      if (!jsonText.startsWith('{')) {
+        try {
+          jsonText = this.decodeBase64Utf8(jsonText);
+        } catch {
+          return null;
+        }
+      }
+      const card = TavernCardParser.parseJsonCard(jsonText);
+      if (!card) return null;
+      card.source = 'imported_png';
+      if (typeof File !== 'undefined' && typeof Image !== 'undefined' && typeof document !== 'undefined') {
+        const file = new File([buffer], fileName, { type: 'image/webp' });
+        card.avatar = await this.createAvatarDataUrl(file);
+      } else {
+        card.avatar = this.bytesToDataUrl(new Uint8Array(buffer), 'image/webp');
+      }
+      return card;
+    } catch (e) {
+      console.error('WebP 角色卡解析异常:', e);
+      return null;
+    }
+  }
+
+  /**
+   * Wave 71: 解析本地上传的 WebP 角色卡文件。
+   */
+  static async parseWebpCard(file: File): Promise<TavernCharacterCard | null> {
+    if (file.size > MAX_PNG_CARD_BYTES) throw new Error('WebP 角色卡不能超过 10 MB');
+    const buffer = await file.arrayBuffer();
+    return this.parseWebpCardFromBuffer(buffer, file.name || 'card.webp');
   }
 
   /**

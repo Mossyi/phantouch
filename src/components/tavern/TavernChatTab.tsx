@@ -123,7 +123,7 @@ import {
   resolveActiveTavernImageStyle,
   type TavernImagineMode,
 } from '../../core/tavern/tavernImageModes';
-import { LLMClient } from '../../core/ai/llmClient';
+import { LLMClient, describeEarlyStopWarning } from '../../core/ai/llmClient';
 import { isVolcengineArkPlanApiBaseUrl } from '../../core/apiBaseUrl';
 import { TTSManager } from '../../core/voice/ttsManager';
 import { buildSttOptions, describeSttEngine, STTManager } from '../../core/voice/sttManager';
@@ -530,6 +530,7 @@ import {
   resolveCardEffectiveModelConfig,
   saveChatExampleOverride,
   saveChatSystemPromptOverride,
+  loadChatFieldOverrides,
   type TavernChatSysPromptOverride,
 } from '../../core/tavern/tavernCardOverrides';
 // Wave 58: 宏自动补全浮层仅在用户输入 {{ 或手动唤起时按需加载
@@ -2918,8 +2919,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         macroCardTags,
       ),
       description: activeCard.description,
-      personality: activeCard.personality,
-      scenario: activeCard.scenario,
+      personality: (typeof loadChatFieldOverrides === 'function' ? loadChatFieldOverrides(activeCard.id, branchLibraryRef.current?.activeSessionId || 'main')?.personality : undefined) || activeCard.personality,
+      scenario: (typeof loadChatFieldOverrides === 'function' ? loadChatFieldOverrides(activeCard.id, branchLibraryRef.current?.activeSessionId || 'main')?.scenario : undefined) || activeCard.scenario,
       charPrompt: activeCard.systemPromptAddon || '',
       charInstruction: activeCard.postHistoryInstructions || '',
       charDepthPrompt: activeCard.depthPrompt?.prompt || '',
@@ -2954,7 +2955,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       lastUserMessage: lastUser ? lastUser.content.slice(0, 2000) : '',
       lastCharMessage: lastChar ? immersiveHistoryText(lastChar.content).slice(0, 2000) : '',
       ...(allowDeviceTime && lastMsg?.timestamp ? { lastMessageTimestamp: lastMsg.timestamp } : {}),
+      ...(allowDeviceTime && visible[0]?.timestamp ? { chatStartTimestamp: visible[0].timestamp } : {}),
       lastMessageId: Math.max(0, visible.length - 1),
+      lastUserMessageId: (() => {
+        for (let i = visible.length - 1; i >= 0; i -= 1) {
+          if (visible[i].role === 'user') return i;
+        }
+        return -1;
+      })(),
+      lastCharMessageId: (() => {
+        for (let i = visible.length - 1; i >= 0; i -= 1) {
+          if (visible[i].role === 'assistant') return i;
+        }
+        return -1;
+      })(),
       chatLength: visible.length,
       activeWorldbooks: loadTavernWorldbooksReadonly()
         .filter((b) => b.enabled && (!b.boundCardIds?.length || b.boundCardIds.includes(activeCard.id)))
@@ -2995,68 +3009,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
 
   const messageNodes = useRef<Map<string, HTMLElement>>(new Map());
   const bookmarkedIdSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
-
-  const [slashAutocompleteFn, setSlashAutocompleteFn] = useState<typeof GetTavernInputAutocompleteFn | null>(null);
-  useEffect(() => {
-    if (slashAutocompleteFn || isOOCMode) return;
-    if (!input.includes('{{') && !input.includes('/')) return;
-    let cancelled = false;
-    void loadTavernSlashCatalog().then((mod) => {
-      if (!cancelled) setSlashAutocompleteFn(() => mod.getTavernInputAutocompleteSuggestions);
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [input, isOOCMode, slashAutocompleteFn]);
-
-  const worldbookOutletNames = useMemo(() => {
-    const outletSet = new Set<string>();
-    for (const entry of activeCard.worldBookEntries || []) {
-      if (entry.enabled && entry.position === 'outlet' && entry.outletName?.trim()) {
-        outletSet.add(entry.outletName.trim());
-      }
-    }
-    for (const book of loadTavernWorldbooksReadonly()) {
-      if (!book.enabled) continue;
-      for (const entry of book.entries) {
-        if (entry.enabled && entry.position === 'outlet' && entry.outletName?.trim()) {
-          outletSet.add(entry.outletName.trim());
-        }
-      }
-    }
-    return [...outletSet];
-  }, [activeCard.worldBookEntries, externalConfigVersion]);
-
-  const activeAutocomplete = useMemo(() => {
-    if (isOOCMode || !input || acDismissedInput === input || !slashAutocompleteFn) return null;
-    if (!input.includes('{{') && !input.includes('/')) return null;
-    const chatVariableKeys = Object.keys(chatVariables);
-    const globalVariableKeys = input.includes('{{') ? Object.keys(loadGlobalTavernVariables()) : [];
-    return slashAutocompleteFn(input, {
-      cursorPos: inputCursorPos,
-      chatVariableKeys,
-      globalVariableKeys,
-      outletNames: input.includes('{{') ? worldbookOutletNames : [],
-    });
-  }, [isOOCMode, input, inputCursorPos, acDismissedInput, chatVariables, worldbookOutletNames, slashAutocompleteFn]);
-
-  const applyAutocompleteItem = (
-    ac: NonNullable<typeof activeAutocomplete>,
-    item: NonNullable<typeof activeAutocomplete>['items'][number],
-  ) => {
-    const nextValue = `${input.slice(0, ac.replaceStart)}${item.insertText}${input.slice(ac.replaceEnd)}`;
-    const nextCursor = ac.replaceStart + item.insertText.length;
-    setInput(nextValue);
-    setInputCursorPos(nextCursor);
-    setAcSelectedIndex(0);
-    setAcUserNavigated(false);
-    setAcDismissedInput(null);
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      if (el) {
-        el.focus();
-        try { el.setSelectionRange(nextCursor, nextCursor); } catch {}
-      }
-    });
-  };
 
   const modelProvider = chatModelConfig.provider;
   const globalGenerationConfig = useMemo(
@@ -3497,6 +3449,75 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     [groupParticipantIds, availableCards],
   );
   const isGroupScene = groupParticipants.length > 1;
+  const [slashAutocompleteFn, setSlashAutocompleteFn] = useState<typeof GetTavernInputAutocompleteFn | null>(null);
+  useEffect(() => {
+    if (slashAutocompleteFn || isOOCMode) return;
+    if (!input.includes('{{') && !input.includes('/') && !(isGroupScene && input.includes('@'))) return;
+    let cancelled = false;
+    void loadTavernSlashCatalog().then((mod) => {
+      if (!cancelled) setSlashAutocompleteFn(() => mod.getTavernInputAutocompleteSuggestions);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [input, isOOCMode, isGroupScene, slashAutocompleteFn]);
+
+  const worldbookOutletNames = useMemo(() => {
+    const outletSet = new Set<string>();
+    for (const entry of activeCard.worldBookEntries || []) {
+      if (entry.enabled && entry.position === 'outlet' && entry.outletName?.trim()) {
+        outletSet.add(entry.outletName.trim());
+      }
+    }
+    for (const book of loadTavernWorldbooksReadonly()) {
+      if (!book.enabled) continue;
+      for (const entry of book.entries) {
+        if (entry.enabled && entry.position === 'outlet' && entry.outletName?.trim()) {
+          outletSet.add(entry.outletName.trim());
+        }
+      }
+    }
+    return [...outletSet];
+  }, [activeCard.worldBookEntries, externalConfigVersion]);
+
+  const activeAutocomplete = useMemo(() => {
+    if (isOOCMode || !input || acDismissedInput === input || !slashAutocompleteFn) return null;
+    if (!input.includes('{{') && !input.includes('/') && !(isGroupScene && input.includes('@'))) return null;
+    const chatVariableKeys = Object.keys(chatVariables);
+    const globalVariableKeys = input.includes('{{') ? Object.keys(loadGlobalTavernVariables()) : [];
+    const groupMembers = isGroupScene && input.includes('@')
+      ? groupParticipants.map((p) => ({
+          name: p.name,
+          nickname: p.nickname,
+          muted: mutedGroupIds.includes(p.id),
+        }))
+      : undefined;
+    return slashAutocompleteFn(input, {
+      cursorPos: inputCursorPos,
+      chatVariableKeys,
+      globalVariableKeys,
+      outletNames: input.includes('{{') ? worldbookOutletNames : [],
+      ...(groupMembers ? { groupMembers } : {}),
+    });
+  }, [isOOCMode, input, inputCursorPos, acDismissedInput, chatVariables, worldbookOutletNames, slashAutocompleteFn, isGroupScene, groupParticipants, mutedGroupIds]);
+
+  const applyAutocompleteItem = (
+    ac: NonNullable<typeof activeAutocomplete>,
+    item: NonNullable<typeof activeAutocomplete>['items'][number],
+  ) => {
+    const nextValue = `${input.slice(0, ac.replaceStart)}${item.insertText}${input.slice(ac.replaceEnd)}`;
+    const nextCursor = ac.replaceStart + item.insertText.length;
+    setInput(nextValue);
+    setInputCursorPos(nextCursor);
+    setAcSelectedIndex(0);
+    setAcUserNavigated(false);
+    setAcDismissedInput(null);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        try { el.setSelectionRange(nextCursor, nextCursor); } catch {}
+      }
+    });
+  };
   const immersiveMemory = useMemo(() => readImmersiveMemoryFacts(messages, memoryState), [messages, memoryState]);
   const immersiveCast = useMemo(() => ({
     protagonist: activeCard.name,
@@ -5793,6 +5814,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             enableWebSearch: channelCfg.enableWebSearch,
             openAiServiceTier: channelCfg.openAiServiceTier,
             openAiTokenLimitParameter: channelCfg.openAiTokenLimitParameter,
+            openAiPromptCacheKey: channelCfg.openAiPromptCacheKey,
             enableGeminiUrlContext: channelCfg.enableGeminiUrlContext,
             geminiMediaResolution: channelCfg.geminiMediaResolution,
             requestImageAspectRatio: channelCfg.requestImageAspectRatio,
@@ -5800,8 +5822,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             excludeBodyParams: channelCfg.excludeBodyParams,
             openRouterMiddleOut: channelCfg.openRouterMiddleOut,
             openRouterProviders: channelCfg.openRouterProviders,
+            openRouterIgnoreProviders: channelCfg.openRouterIgnoreProviders,
+            openRouterOnlyProviders: channelCfg.openRouterOnlyProviders,
             openRouterQuantizations: channelCfg.openRouterQuantizations,
             openRouterAllowFallbacks: channelCfg.openRouterAllowFallbacks,
+            openRouterSort: channelCfg.openRouterSort,
+            openRouterDataCollection: channelCfg.openRouterDataCollection,
+            openRouterFallbackModels: channelCfg.openRouterFallbackModels,
             topK: channelCfg.topK,
             minP: channelCfg.minP,
             repetitionPenalty: channelCfg.repetitionPenalty,
@@ -9960,8 +9987,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       const activeChatExampleOverride = !isOOC && typeof loadChatExampleOverride === 'function'
         ? loadChatExampleOverride(activeCard.id, branchLibraryRef.current?.activeSessionId || 'main')
         : null;
+      const activeChatFieldOverrides = !isOOC && typeof loadChatFieldOverrides === 'function'
+        ? loadChatFieldOverrides(activeCard.id, branchLibraryRef.current?.activeSessionId || 'main')
+        : null;
       const effectivePromptCard = {
         ...activeCard,
+        ...(activeChatFieldOverrides?.personality ? { personality: activeChatFieldOverrides.personality } : {}),
+        ...(activeChatFieldOverrides?.scenario ? { scenario: activeChatFieldOverrides.scenario } : {}),
         ...(activeChatExampleOverride && typeof applyChatExampleOverride === 'function'
           ? { mesExamples: applyChatExampleOverride(activeCard.mesExamples, activeChatExampleOverride) }
           : {}),
@@ -10523,6 +10555,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 enableWebSearch: channelCfg.enableWebSearch,
                 openAiServiceTier: channelCfg.openAiServiceTier,
                 openAiTokenLimitParameter: channelCfg.openAiTokenLimitParameter,
+                openAiPromptCacheKey: channelCfg.openAiPromptCacheKey,
                 enableGeminiUrlContext: channelCfg.enableGeminiUrlContext,
                 geminiMediaResolution: channelCfg.geminiMediaResolution,
                 requestImageAspectRatio: channelCfg.requestImageAspectRatio,
@@ -10530,8 +10563,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 excludeBodyParams: channelCfg.excludeBodyParams,
                 openRouterMiddleOut: channelCfg.openRouterMiddleOut,
                 openRouterProviders: channelCfg.openRouterProviders,
+                openRouterIgnoreProviders: channelCfg.openRouterIgnoreProviders,
+                openRouterOnlyProviders: channelCfg.openRouterOnlyProviders,
                 openRouterQuantizations: channelCfg.openRouterQuantizations,
                 openRouterAllowFallbacks: channelCfg.openRouterAllowFallbacks,
+                openRouterSort: channelCfg.openRouterSort,
+                openRouterDataCollection: channelCfg.openRouterDataCollection,
+                openRouterFallbackModels: channelCfg.openRouterFallbackModels,
                 topK: channelCfg.topK,
                 minP: channelCfg.minP,
                 repetitionPenalty: channelCfg.repetitionPenalty,
@@ -11291,6 +11329,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           && (replyUsage?.finishReason === 'length' || isSentenceTruncated(textBody) || (targetChars > 0 && textBody.length < targetChars));
         if (!qualityVerdict.passed) {
           showFeatureNotice(`🛡️ 质检护栏命中「${qualityVerdict.summary || qualityVerdict.reason || '回复质量异常'}」，自动重摇中（原稿已保留为 Swipe 候选）`);
+        } else if (!swipe && !extend) {
+          const turnMaxTokens = (typeof getTavernCardOverride === 'function' ? getTavernCardOverride(activeCard.id)?.maxTokens : undefined) ?? currentGenerationConfig.maxTokens;
+          const earlyStopNotice = describeEarlyStopWarning(replyUsage, {
+            maxTokens: turnMaxTokens,
+            autoContinueEnabled: currentGenerationConfig.autoContinueEnabled,
+          });
+          if (earlyStopNotice) {
+            showFeatureNotice(`⚠️ ${earlyStopNotice}`);
+          }
         }
         if (swipe || extend) setPendingAutoSwipe({
           cardId: requestCardId,
@@ -12827,6 +12874,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     onDeleteCandidate: (_msgId: string) => {},
     onTranslateMessage: (_m: ChatMsg) => {},
     onEditThinking: async (_msgId: string, _nextThinking: string) => false,
+    onToggleHideMessage: (_msgId: string) => {},
     onCutFromMessage: (_msg: ChatMsg) => {},
     onToggleBulkSelect: (_msgId: string) => {},
     onOpenSwipeGrid: (_m: ChatMsg) => {},
@@ -12878,6 +12926,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     onDeleteCandidate: deleteAssistantCandidate,
     onTranslateMessage: (m) => { void translateSingleMessage(m); },
     onEditThinking: handleEditMessageThinking,
+    onToggleHideMessage: (msgId: string) => { void toggleHideMessageFromAi(msgId); },
     onCutFromMessage: handleCutFromMessage,
     onToggleBulkSelect: toggleBulkSelectMessage,
     onOpenSwipeGrid: (m) => { setSwipeGridMessageId(m.id); },
@@ -12956,6 +13005,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     onDeleteCandidate: (msgId: string) => msgHandlersRef.current.onDeleteCandidate(msgId),
     onTranslateMessage: (m: ChatMsg) => msgHandlersRef.current.onTranslateMessage(m),
     onEditThinking: (msgId: string, nextThinking: string) => msgHandlersRef.current.onEditThinking(msgId, nextThinking),
+    onToggleHideMessage: (msgId: string) => msgHandlersRef.current.onToggleHideMessage(msgId),
     onCutFromMessage: (msg: ChatMsg) => msgHandlersRef.current.onCutFromMessage(msg),
     onToggleBulkSelect: (msgId: string) => msgHandlersRef.current.onToggleBulkSelect(msgId),
     onOpenSwipeGrid: (m: ChatMsg) => msgHandlersRef.current.onOpenSwipeGrid(m),
@@ -13241,6 +13291,33 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 <span className="hidden sm:inline-block shrink-0 rounded border border-pink-200 bg-pink-50 px-1.5 py-0.5 text-[8px] font-black text-pink-600">
                   {modelProvider === 'dzmm' ? 'DZMM' : '自定义'}
                 </span>
+              )}
+              {contextCutoffInfo.historyBudgetTokens > 0 && (
+                (() => {
+                  const used = contextCutoffInfo.historyTokens;
+                  const cap = Math.max(1, contextCutoffInfo.historyBudgetTokens);
+                  const pct = Math.min(100, Math.round((used / cap) * 100));
+                  const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+                  const pillCls = contextCutoffInfo.droppedCount > 0 || pct >= 90
+                    ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                    : pct >= 75
+                      ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100';
+                  return (
+                    <button
+                      type="button"
+                      data-context-budget-pill="true"
+                      onClick={() => {
+                        setPromptInspectorInitialView('dryrun');
+                        setShowPromptInspector(true);
+                      }}
+                      title={`当前历史上下文预算占用：~${used.toLocaleString()} / ${cap.toLocaleString()} tokens (${pct}%)${contextCutoffInfo.droppedCount > 0 ? `，已超出截断 ${contextCutoffInfo.droppedCount} 条` : ''}。点击打开 Prompt Dry-Run 预演`}
+                      className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[8px] font-black transition ${pillCls}`}
+                    >
+                      {fmtK(used)}/{fmtK(cap)}·{pct}%{contextCutoffInfo.droppedCount > 0 ? ` ✂️-${contextCutoffInfo.droppedCount}` : ''}
+                    </button>
+                  );
+                })()
               )}
             </div>
             <p className="text-[10px] text-slate-400 truncate">
@@ -13636,6 +13713,31 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           className={`tavern-scroll-canvas flex-1 min-h-0 overflow-y-auto p-3 space-y-3 overscroll-contain ${immersiveStory ? `!px-1.5 !py-2 ${activeCard.sceneWallpaper ? '' : 'story-template-canvas'}` : ''}`}
         >
           <div ref={messagesContentRef} className={immersiveStory ? 'space-y-2.5' : 'space-y-3'}>
+          {hiddenFloorCount > 0 && (
+            <div
+              data-hidden-floors-banner="true"
+              className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/90 bg-slate-50/90 px-3 py-1.5 text-[10px] backdrop-blur-xs"
+            >
+              <span className="font-bold text-slate-700">
+                🙈 当前有 {hiddenFloorCount} 条楼层已对 AI 隐藏（不计入上下文）
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setMessages((current) => {
+                    const next = current.map((m) => (m.hiddenFromAi ? { ...m, hiddenFromAi: undefined } : m));
+                    messagesRef.current = next;
+                    void store.saveSessionAsync(activeCard.id, next);
+                    return next;
+                  });
+                  showFeatureNotice(`👁️ 已恢复全部 ${hiddenFloorCount} 条隐藏楼层对 AI 可见`);
+                }}
+                className="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-[9.5px] font-black text-slate-700 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-700 transition"
+              >
+                恢复全部可见
+              </button>
+            </div>
+          )}
           {bookmarks.length > 0 && (
             <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-200/80 bg-amber-50/75 px-3 py-1.5 text-[10px] backdrop-blur-xs">
               <span className="font-bold text-amber-900">
@@ -13778,6 +13880,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                   onSandboxDeleteChatMessages={(targets) => void handleSandboxDeleteChatMessages(targets, () => canWriteFromSandbox(msg, sandboxBranchId))}
                   onSandboxInjectPrompt={(payload) => { if (canWriteFromSandbox(msg, sandboxBranchId)) handleSandboxInjectPrompt(payload); }}
                   onEditThinking={stableMsgHandlers.onEditThinking}
+                  onToggleHideMessage={stableMsgHandlers.onToggleHideMessage}
                   onCutFromMessage={stableMsgHandlers.onCutFromMessage}
                   onDismissErrorMessage={(errId) => {
                     setMessages((current) => {

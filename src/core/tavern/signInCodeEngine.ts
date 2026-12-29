@@ -22,6 +22,7 @@ export const extractTavernChatSessionCardId = (key: string): string | null => {
   if (
     key === 'ycy_tavern_chat_persona_lock_v1'
     || key === 'ycy_tavern_chat_sysprompt_v1'
+    || key === 'ycy_tavern_chat_field_overrides_v1'
     || key === 'ycy_tavern_chat_example_overrides_v1'
     || key.startsWith('ycy_tavern_chat_worldbooks_')
   ) {
@@ -187,6 +188,7 @@ export class SignInCodeEngine {
     'ycy_tavern_external_media_v1',
     'ycy_tavern_chat_persona_lock_v1',
     'ycy_tavern_chat_sysprompt_v1',
+    'ycy_tavern_chat_field_overrides_v1',
     'ycy_tavern_chat_example_overrides_v1',
     'ycy_tavern_custom_expressions_v1',
     'ycy_tavern_workspace_snapshots_v1',
@@ -288,6 +290,10 @@ export class SignInCodeEngine {
       || /^ycy_tavern_stats_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_group_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_group_opts_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_tavern_rpg_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_tavern_rpg_slots_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_tavern_scene_audio_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_rpg_unlocked_endings_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_immersive_group_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_chat_worldbooks_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_objectives_v1_[a-zA-Z0-9_-]{1,160}$/.test(key)

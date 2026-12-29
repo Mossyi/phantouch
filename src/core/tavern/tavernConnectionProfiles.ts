@@ -31,6 +31,7 @@ export interface TavernConnectionProfile {
   enableWebSearch?: boolean;
   openAiServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
   openAiTokenLimitParameter?: 'auto' | 'max_tokens' | 'max_completion_tokens';
+  openAiPromptCacheKey?: string;
   enableGeminiUrlContext?: boolean;
   geminiMediaResolution?: 'low' | 'medium' | 'high';
   requestImageAspectRatio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
@@ -40,8 +41,12 @@ export interface TavernConnectionProfile {
   openRouterMiddleOut?: 'auto' | 'on' | 'off';
   openRouterProviders?: string[];
   openRouterIgnoreProviders?: string[];
+  openRouterOnlyProviders?: string[];
   openRouterQuantizations?: string[];
   openRouterAllowFallbacks?: boolean;
+  openRouterSort?: 'price' | 'throughput' | 'latency';
+  openRouterDataCollection?: 'allow' | 'deny';
+  openRouterFallbackModels?: string[];
   /** ST 1.19 `bind_preset_to_connection`：切换该连接方案时自动联动切换的破甲/编排预设 ID */
   boundPresetId?: string;
   /** ST 1.19 `connection-manager`：切换方案时联动的正则预设 ID */
@@ -298,6 +303,9 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(raw.openAiTokenLimitParameter === 'auto' || raw.openAiTokenLimitParameter === 'max_tokens' || raw.openAiTokenLimitParameter === 'max_completion_tokens'
       ? { openAiTokenLimitParameter: raw.openAiTokenLimitParameter }
       : {}),
+    ...(typeof raw.openAiPromptCacheKey === 'string' && raw.openAiPromptCacheKey.trim()
+      ? { openAiPromptCacheKey: raw.openAiPromptCacheKey.trim().slice(0, 64) }
+      : {}),
     ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
     ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
       ? { geminiMediaResolution: raw.geminiMediaResolution }
@@ -311,14 +319,40 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(openRouterMiddleOut ? { openRouterMiddleOut } : {}),
     ...(openRouterProviders && openRouterProviders.length > 0 ? { openRouterProviders } : {}),
     ...(openRouterIgnoreProviders && openRouterIgnoreProviders.length > 0 ? { openRouterIgnoreProviders } : {}),
+    ...(Array.isArray(raw.openRouterOnlyProviders)
+      ? (() => {
+          const list = [...new Set(
+            raw.openRouterOnlyProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 12);
+          return list.length > 0 ? { openRouterOnlyProviders: list } : {};
+        })()
+      : {}),
     ...(openRouterQuantizations && openRouterQuantizations.length > 0 ? { openRouterQuantizations } : {}),
     ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
+    ...(raw.openRouterSort === 'price' || raw.openRouterSort === 'throughput' || raw.openRouterSort === 'latency'
+      ? { openRouterSort: raw.openRouterSort }
+      : {}),
+    ...(raw.openRouterDataCollection === 'allow' || raw.openRouterDataCollection === 'deny'
+      ? { openRouterDataCollection: raw.openRouterDataCollection }
+      : {}),
+    ...(Array.isArray(raw.openRouterFallbackModels)
+      ? (() => {
+          const list = [...new Set(
+            raw.openRouterFallbackModels
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 120)),
+          )].slice(0, 5);
+          return list.length > 0 ? { openRouterFallbackModels: list } : {};
+        })()
+      : {}),
     ...(boundPresetId ? { boundPresetId } : {}),
     ...(typeof raw.boundRegexPresetId === 'string' && raw.boundRegexPresetId.trim()
       ? { boundRegexPresetId: raw.boundRegexPresetId.trim().slice(0, 80) }
       : {}),
     ...(typeof raw.boundReasoningTemplateId === 'string'
-      && ['auto', 'think_xml', 'thought_xml', 'gemma4', 'openai_harmony', 'zh_bracket', 'custom'].includes(raw.boundReasoningTemplateId)
+      && ['auto', 'think_xml', 'think_xml_compact', 'thought_xml', 'gemma4', 'openai_harmony', 'zh_bracket', 'custom'].includes(raw.boundReasoningTemplateId)
       ? { boundReasoningTemplateId: raw.boundReasoningTemplateId as TavernConnectionProfile['boundReasoningTemplateId'] }
       : {}),
     ...(Array.isArray(raw.boundStoppingStrings)
@@ -505,6 +539,7 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   enableWebSearch: profile.enableWebSearch,
   openAiServiceTier: profile.openAiServiceTier,
   openAiTokenLimitParameter: profile.openAiTokenLimitParameter,
+  openAiPromptCacheKey: profile.openAiPromptCacheKey,
   enableGeminiUrlContext: profile.enableGeminiUrlContext,
   geminiMediaResolution: profile.geminiMediaResolution,
   requestImageAspectRatio: profile.requestImageAspectRatio,
@@ -514,8 +549,12 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   openRouterMiddleOut: profile.openRouterMiddleOut,
   openRouterProviders: profile.openRouterProviders ? [...profile.openRouterProviders] : undefined,
   openRouterIgnoreProviders: profile.openRouterIgnoreProviders ? [...profile.openRouterIgnoreProviders] : undefined,
+  openRouterOnlyProviders: profile.openRouterOnlyProviders ? [...profile.openRouterOnlyProviders] : undefined,
   openRouterQuantizations: profile.openRouterQuantizations ? [...profile.openRouterQuantizations] : undefined,
   openRouterAllowFallbacks: profile.openRouterAllowFallbacks,
+  openRouterSort: profile.openRouterSort,
+  openRouterDataCollection: profile.openRouterDataCollection,
+  openRouterFallbackModels: profile.openRouterFallbackModels ? [...profile.openRouterFallbackModels] : undefined,
   topK: profile.topK,
   minP: profile.minP,
   repetitionPenalty: profile.repetitionPenalty,

@@ -37,7 +37,6 @@ import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLar
 import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tavernConnectionProfiles';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { LLMClient } from '../../core/ai/llmClient';
-import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
   BUILT_IN_JAILBREAK_STARTER_PRESETS,
@@ -845,6 +844,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           hardwareEnchanted: false,
           source: 'preset' as const,
         };
+        const { DZMMApiClient } = await import('../../core/tavern/dzmmApiClient');
         raw = await DZMMApiClient.chatWithCard({
           apiToken: tavernModel.apiKey,
           model: tavernModel.model,

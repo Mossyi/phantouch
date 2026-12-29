@@ -201,7 +201,7 @@ test('Wave 30 UI & Safety contracts across App, TavernView, CardsTab, DiagCard, 
   assert.ok(diagSrc.includes('subscribeTavernHardwareAuditLogs'), 'TavernHardwareDiagCard must render live hardware audit logs');
   assert.ok(diagSrc.includes('clearTavernHardwareAuditLogs'), 'TavernHardwareDiagCard must allow clearing audit logs');
 
-  const cardsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8');
+  const cardsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernCardManagementBars.tsx'), 'utf8');
   assert.ok(cardsSrc.includes('buildRecentTavernChatsAsync'), 'TavernCardsTab must render Recent & Pinned Chats hub');
   assert.ok(cardsSrc.includes('⭐ 批量星标'), 'TavernCardsTab must support batch starring cards');
   assert.ok(cardsSrc.includes('批量绑世界书'), 'TavernCardsTab must support batch binding worldbooks');

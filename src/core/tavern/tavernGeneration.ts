@@ -273,8 +273,8 @@ export interface TavernGenerationConfig {
   ttsIgnoreBrackets?: boolean;
   /** ST 1.19 `extensions/tts: playback_rate`：语音朗读倍速（0.7..1.8，默认 1.0） */
   ttsPlaybackRate?: number;
-  /** ST 1.19 `reasoning.js`：思维链解析模板预设（auto / think_xml / thinking_xml / thought_xml / bracket_thought / thinking_process / custom） */
-  reasoningTemplateId?: 'auto' | 'think_xml' | 'thinking_xml' | 'thought_xml' | 'bracket_thought' | 'thinking_process' | 'custom';
+  /** ST 1.19 `reasoning.js`：思维链解析模板预设（auto / think_xml / think_xml_compact / thinking_xml / thought_xml / gemma4 / openai_harmony / bracket_thought / thinking_process / custom） */
+  reasoningTemplateId?: 'auto' | 'think_xml' | 'think_xml_compact' | 'thinking_xml' | 'thought_xml' | 'gemma4' | 'openai_harmony' | 'bracket_thought' | 'thinking_process' | 'custom';
   /** Wave 49 (ST `power-user.js: paste_long_text_as_file`): 粘贴超长文本时自动转为轻量 .txt 聊天附件 */
   pasteLongTextAsFile?: boolean;
   /** Wave 49: 长粘贴转附件触发字数阈值（1000..20000，默认 3000） */
@@ -665,7 +665,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.ttsPlaybackRate !== undefined && Number(raw.ttsPlaybackRate) !== 1
       ? { ttsPlaybackRate: finiteNumber(raw.ttsPlaybackRate, 1, 0.7, 1.8, 2) }
       : {}),
-    ...(typeof raw.reasoningTemplateId === 'string' && ['think_xml', 'thinking_xml', 'thought_xml', 'bracket_thought', 'thinking_process', 'custom'].includes(raw.reasoningTemplateId)
+    ...(typeof raw.reasoningTemplateId === 'string' && ['think_xml', 'think_xml_compact', 'thinking_xml', 'thought_xml', 'gemma4', 'openai_harmony', 'bracket_thought', 'thinking_process', 'custom'].includes(raw.reasoningTemplateId)
       ? { reasoningTemplateId: raw.reasoningTemplateId as TavernGenerationConfig['reasoningTemplateId'] }
       : {}),
     ...(raw.pasteLongTextAsFile === true ? { pasteLongTextAsFile: true } : {}),

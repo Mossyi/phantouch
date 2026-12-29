@@ -151,7 +151,7 @@ test('Wave 54 #5, #6 & #7: Scene reply uses key pool + fallback + parity; hardwa
   const llmSrc = readSrc('src/core/ai/llmClient.ts');
   assert.match(llmSrc, /const liveHardwareStateBlock = this\.hardwareToolsEnabled/);
   assert.match(llmSrc, /if \(liveHardwareStateBlock && index === lastUserIndex\)/);
-  assert.match(llmSrc, /火山方舟 Responses 请求失败[\s\S]{0,220}retryAfterMs/);
+  assert.match(llmSrc, /(?:火山方舟 Responses|\$\{responsesErrLabel\}) 请求失败[\s\S]{0,260}retryAfterMs/);
 
   const adapterSrc = readSrc('src/core/ai/nativeProviderAdapters.ts');
   assert.match(adapterSrc, /Claude 原生请求失败[\s\S]{0,220}retryAfterMs/);

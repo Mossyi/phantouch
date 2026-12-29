@@ -107,6 +107,7 @@ export const KNOWN_STSCRIPT_COMMANDS = new Set([
   'desc-switch', 'bgm', 'arena', 'transfer', 'reroll-pick',
   'filter', 'find', 'getat', 'setat', 're-test', 're-replace',
   'persona-set', 'api', 'model', 'reasoning-toggle', 'trimstart', 'trimend', 'genquiet', 'note-freq', 'note-role', 'chat-jump', 'preset-get', 'world-state', 'inject-get', 'reasoning-clear', 'chat-count', 'swipe-count', 'custom-css',
+  'personality-override', 'scenario-override', 'exmes-override', 'main-prompt-override', 'setentryfield', 'messages', 'test', 'match', 'uniq', 'sysname',
 ]);
 
 export interface StScriptPipelineSegment {

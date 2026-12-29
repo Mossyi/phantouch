@@ -117,7 +117,7 @@ test('Wave 70 #3: newChatPrompt & groupNudgePrompt normalize cleanly and wire in
   assert.ok(chatSrc.includes('activeScenePresetFormats.groupNudgePrompt || currentGen.groupNudgePrompt'));
   assert.ok(chatSrc.includes('presetFormats.newChatPrompt || currentGenerationConfig.newChatPrompt'));
 
-  const genUiSrc = readRepo('src/components/tavern/TavernApiGenerationSection.tsx');
+  const genUiSrc = readRepo('src/components/tavern/TavernApiGenerationSection.tsx') + '\n' + readRepo('src/components/tavern/TavernApiGenPolicyAndPresetsPanel.tsx');
   assert.ok(genUiSrc.includes('new_chat_prompt'));
   assert.ok(genUiSrc.includes('group_nudge_prompt'));
 });

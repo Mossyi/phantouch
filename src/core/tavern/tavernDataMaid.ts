@@ -72,10 +72,14 @@ const NON_CARD_GLOBAL_KEYS = new Set([
   'ycy_tavern_input_history_v1',
   'ycy_tavern_chat_sysprompt_v1',
   'ycy_tavern_chat_example_overrides_v1',
+  'ycy_tavern_chat_field_overrides_v1',
   'ycy_tavern_alt_descriptions_v1',
   'ycy_tavern_scene_audio_rules_v1',
   'ycy_tavern_hw_trigger_rules_v1',
   'ycy_tavern_chapters_v1',
+  'ycy_tavern_rpg_enabled',
+  'ycy_tavern_rpg_art',
+  'ycy_tavern_rpg_art_auto',
 ]);
 
 const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCategory; label: string; isSessionBody?: boolean }> = [
@@ -97,6 +101,8 @@ const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCateg
   { prefix: 'ycy_tavern_explicit_reset_', category: 'orphan_session', label: '孤立重开标记' },
   { prefix: 'ycy_tavern_scene_audio_', category: 'orphan_session', label: '孤立场景音效状态' },
   { prefix: 'ycy_tavern_rpg_slots_', category: 'orphan_session', label: '孤立 RPG 存档位' },
+  { prefix: 'ycy_tavern_rpg_', category: 'orphan_session', label: '孤立 RPG 主存档' },
+  { prefix: 'ycy_rpg_unlocked_endings_', category: 'orphan_session', label: '孤立 RPG 已解锁结局' },
   { prefix: 'ycy_tavern_stats_', category: 'orphan_session', label: '孤立角色数值' },
   { prefix: 'ycy_tavern_bookmarks_', category: 'orphan_session', label: '孤立消息书签' },
   { prefix: 'ycy_tavern_group_opts_', category: 'orphan_session', label: '孤立群聊选项' },

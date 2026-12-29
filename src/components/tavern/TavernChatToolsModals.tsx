@@ -147,7 +147,7 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
                         </span>
                       )}
                     </span>
-                    <div className="flex items-center gap-1.5 font-mono text-[8.5px] text-slate-400">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 font-mono text-[8.5px] text-slate-400">
                       <span>{cleanBody.length} 字</span>
                       {meta?.thinking && (
                         <span className="inline-flex items-center gap-0.5 text-purple-500">
@@ -155,6 +155,19 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
                         </span>
                       )}
                       {meta?.usage?.completionTokens ? <span>↓{meta.usage.completionTokens}</span> : null}
+                      {meta?.usage?.model ? (
+                        <span
+                          title={`生成模型：${meta.usage.model}`}
+                          className="max-w-[90px] truncate rounded bg-slate-100 px-1 text-[8px] font-semibold text-slate-500"
+                        >
+                          {meta.usage.model.split('/').pop()}
+                        </span>
+                      ) : null}
+                      {meta?.timestamp ? (
+                        <span>
+                          {new Date(meta.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                   {diffMode && !isActive && paragraphs.length > 0 ? (

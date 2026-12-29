@@ -240,6 +240,15 @@ interface SyncedPresetsPayload {
   groupTemplates?: unknown[];
   authorNoteTemplates?: unknown[];
   quickMenuPins?: string[];
+  /** Wave 71: 补齐剩余 8 项零密钥用户创作配置云同步 */
+  reasoningTemplate?: Record<string, unknown>;
+  regexPresets?: unknown[];
+  phraseSnippets?: unknown[];
+  chatPersonaLock?: Record<string, unknown>;
+  chatSysprompt?: Record<string, unknown>;
+  chatExampleOverrides?: Record<string, unknown>;
+  cardThemes?: Record<string, unknown>;
+  customLogitBiasPresets?: unknown[];
   updatedAt: number;
 }
 
@@ -703,6 +712,54 @@ const buildLocalItemPayload = async (
         try {
           const parsed = JSON.parse(localStorage.getItem('ycy_tavern_quick_menu_pins_v1') || '[]');
           return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+        } catch { return []; }
+      })(),
+      reasoningTemplate: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_reasoning_template_v1') || 'null');
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
+        } catch { return undefined; }
+      })(),
+      regexPresets: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_regex_presets_v1') || '[]');
+          return Array.isArray(parsed) ? parsed : [];
+        } catch { return []; }
+      })(),
+      phraseSnippets: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_phrase_snippets_v1') || '[]');
+          return Array.isArray(parsed) ? parsed : [];
+        } catch { return []; }
+      })(),
+      chatPersonaLock: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_chat_persona_lock_v1') || '{}');
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch { return {}; }
+      })(),
+      chatSysprompt: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_chat_sysprompt_v1') || '{}');
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch { return {}; }
+      })(),
+      chatExampleOverrides: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_chat_example_overrides_v1') || '{}');
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch { return {}; }
+      })(),
+      cardThemes: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_card_themes_v1') || '{}');
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch { return {}; }
+      })(),
+      customLogitBiasPresets: (() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ycy_tavern_custom_logit_bias_presets_v1') || '[]');
+          return Array.isArray(parsed) ? parsed : [];
         } catch { return []; }
       })(),
       updatedAt: Date.now(),
@@ -1648,6 +1705,30 @@ export const pullTavernDataFromNas = async (
                   localStorage.setItem('ycy_tavern_quick_menu_pins_v1', JSON.stringify(cleanPins));
                 } catch {}
               }
+              if (remotePresets.reasoningTemplate && typeof remotePresets.reasoningTemplate === 'object' && !Array.isArray(remotePresets.reasoningTemplate)) {
+                try { localStorage.setItem('ycy_tavern_reasoning_template_v1', JSON.stringify(remotePresets.reasoningTemplate)); } catch {}
+              }
+              if (Array.isArray(remotePresets.regexPresets)) {
+                try { localStorage.setItem('ycy_tavern_regex_presets_v1', JSON.stringify(remotePresets.regexPresets.slice(0, 80))); } catch {}
+              }
+              if (Array.isArray(remotePresets.phraseSnippets)) {
+                try { localStorage.setItem('ycy_tavern_phrase_snippets_v1', JSON.stringify(remotePresets.phraseSnippets.slice(0, 200))); } catch {}
+              }
+              if (remotePresets.chatPersonaLock && typeof remotePresets.chatPersonaLock === 'object' && !Array.isArray(remotePresets.chatPersonaLock)) {
+                try { localStorage.setItem('ycy_tavern_chat_persona_lock_v1', JSON.stringify(remotePresets.chatPersonaLock)); } catch {}
+              }
+              if (remotePresets.chatSysprompt && typeof remotePresets.chatSysprompt === 'object' && !Array.isArray(remotePresets.chatSysprompt)) {
+                try { localStorage.setItem('ycy_tavern_chat_sysprompt_v1', JSON.stringify(remotePresets.chatSysprompt)); } catch {}
+              }
+              if (remotePresets.chatExampleOverrides && typeof remotePresets.chatExampleOverrides === 'object' && !Array.isArray(remotePresets.chatExampleOverrides)) {
+                try { localStorage.setItem('ycy_tavern_chat_example_overrides_v1', JSON.stringify(remotePresets.chatExampleOverrides)); } catch {}
+              }
+              if (remotePresets.cardThemes && typeof remotePresets.cardThemes === 'object' && !Array.isArray(remotePresets.cardThemes)) {
+                try { localStorage.setItem('ycy_tavern_card_themes_v1', JSON.stringify(remotePresets.cardThemes)); } catch {}
+              }
+              if (Array.isArray(remotePresets.customLogitBiasPresets)) {
+                try { localStorage.setItem('ycy_tavern_custom_logit_bias_presets_v1', JSON.stringify(remotePresets.customLogitBiasPresets.slice(0, 60))); } catch {}
+              }
             } else {
               const mergeItemsByUpdatedAt = <T extends { id: string; updatedAt?: number }>(
                 localList: readonly T[],
@@ -1798,6 +1879,46 @@ export const pullTavernDataFromNas = async (
                   localStorage.setItem('ycy_tavern_quick_menu_pins_v1', JSON.stringify(merged));
                 } catch {}
               }
+              if (remotePresets.reasoningTemplate && typeof remotePresets.reasoningTemplate === 'object' && !Array.isArray(remotePresets.reasoningTemplate)) {
+                try {
+                  if (!localStorage.getItem('ycy_tavern_reasoning_template_v1')) {
+                    localStorage.setItem('ycy_tavern_reasoning_template_v1', JSON.stringify(remotePresets.reasoningTemplate));
+                  }
+                } catch {}
+              }
+              const mergeLocalArrayById = (storageKey: string, remoteArr: unknown[] | undefined, maxLen: number) => {
+                if (!Array.isArray(remoteArr) || remoteArr.length === 0) return;
+                try {
+                  const localList = JSON.parse(localStorage.getItem(storageKey) || '[]');
+                  const base = Array.isArray(localList) ? localList : [];
+                  const seen = new Set(base.map((it: any) => String(it?.id || it?.name || it?.title || '')));
+                  const merged = [...base];
+                  for (const r of remoteArr as any[]) {
+                    const k = String(r?.id || r?.name || r?.title || '');
+                    if (k && !seen.has(k)) { seen.add(k); merged.push(r); }
+                  }
+                  localStorage.setItem(storageKey, JSON.stringify(merged.slice(0, maxLen)));
+                } catch {}
+              };
+              const mergeLocalMapMissingKeys = (storageKey: string, remoteMap: Record<string, unknown> | undefined) => {
+                if (!remoteMap || typeof remoteMap !== 'object' || Array.isArray(remoteMap)) return;
+                try {
+                  const localObj = JSON.parse(localStorage.getItem(storageKey) || '{}');
+                  const merged = (localObj && typeof localObj === 'object' && !Array.isArray(localObj)) ? { ...localObj } : {};
+                  let changed = false;
+                  for (const [k, v] of Object.entries(remoteMap)) {
+                    if (!(k in merged)) { merged[k] = v; changed = true; }
+                  }
+                  if (changed) localStorage.setItem(storageKey, JSON.stringify(merged));
+                } catch {}
+              };
+              mergeLocalArrayById('ycy_tavern_regex_presets_v1', remotePresets.regexPresets, 80);
+              mergeLocalArrayById('ycy_tavern_phrase_snippets_v1', remotePresets.phraseSnippets, 200);
+              mergeLocalArrayById('ycy_tavern_custom_logit_bias_presets_v1', remotePresets.customLogitBiasPresets, 60);
+              mergeLocalMapMissingKeys('ycy_tavern_chat_persona_lock_v1', remotePresets.chatPersonaLock);
+              mergeLocalMapMissingKeys('ycy_tavern_chat_sysprompt_v1', remotePresets.chatSysprompt);
+              mergeLocalMapMissingKeys('ycy_tavern_chat_example_overrides_v1', remotePresets.chatExampleOverrides);
+              mergeLocalMapMissingKeys('ycy_tavern_card_themes_v1', remotePresets.cardThemes);
             }
             result.presetsRestored += 1;
             restoredKeys.add(key);

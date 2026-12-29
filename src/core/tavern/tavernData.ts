@@ -454,6 +454,9 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
     ...(raw.openAiTokenLimitParameter === 'auto' || raw.openAiTokenLimitParameter === 'max_tokens' || raw.openAiTokenLimitParameter === 'max_completion_tokens'
       ? { openAiTokenLimitParameter: raw.openAiTokenLimitParameter }
       : {}),
+    ...(typeof raw.openAiPromptCacheKey === 'string' && raw.openAiPromptCacheKey.trim()
+      ? { openAiPromptCacheKey: raw.openAiPromptCacheKey.trim().slice(0, 64) }
+      : {}),
     ...(raw.enableGeminiUrlContext === true ? { enableGeminiUrlContext: true } : {}),
     ...(raw.geminiMediaResolution === 'low' || raw.geminiMediaResolution === 'medium' || raw.geminiMediaResolution === 'high'
       ? { geminiMediaResolution: raw.geminiMediaResolution }
@@ -487,6 +490,16 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
           )].slice(0, 12),
         }
       : {}),
+    ...(Array.isArray(raw.openRouterOnlyProviders)
+      ? (() => {
+          const list = [...new Set(
+            raw.openRouterOnlyProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 12);
+          return list.length > 0 ? { openRouterOnlyProviders: list } : {};
+        })()
+      : {}),
     ...(Array.isArray(raw.openRouterQuantizations)
       ? {
           openRouterQuantizations: [...new Set(
@@ -497,6 +510,22 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
         }
       : {}),
     ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
+    ...(raw.openRouterSort === 'price' || raw.openRouterSort === 'throughput' || raw.openRouterSort === 'latency'
+      ? { openRouterSort: raw.openRouterSort }
+      : {}),
+    ...(raw.openRouterDataCollection === 'allow' || raw.openRouterDataCollection === 'deny'
+      ? { openRouterDataCollection: raw.openRouterDataCollection }
+      : {}),
+    ...(Array.isArray(raw.openRouterFallbackModels)
+      ? (() => {
+          const list = [...new Set(
+            raw.openRouterFallbackModels
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 120)),
+          )].slice(0, 5);
+          return list.length > 0 ? { openRouterFallbackModels: list } : {};
+        })()
+      : {}),
     ...(Array.isArray(raw.excludeBodyParams)
       ? {
           excludeBodyParams: [...new Set(
@@ -2035,6 +2064,7 @@ export class TavernStore {
         localStorage.removeItem(`ycy_tavern_scene_tracker_v1_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_explicit_reset_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_scene_audio_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_rpg_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_rpg_slots_${safeCardId}`);
         localStorage.removeItem(`ycy_rpg_unlocked_endings_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_chat_worldbooks_${safeCardId}`);
@@ -2070,6 +2100,7 @@ export class TavernStore {
             if (
               storageKey === 'ycy_tavern_input_drafts_v1'
               || storageKey === 'ycy_tavern_chat_sysprompt_v1'
+              || storageKey === 'ycy_tavern_chat_field_overrides_v1'
               || storageKey === 'ycy_tavern_chat_example_overrides_v1'
             ) {
               const prefix = `${safeCardId}::`;
@@ -2109,6 +2140,7 @@ export class TavernStore {
           'ycy_tavern_world_clock_v1',
           'ycy_tavern_chapters_v1',
           'ycy_tavern_chat_sysprompt_v1',
+          'ycy_tavern_chat_field_overrides_v1',
           'ycy_tavern_chat_example_overrides_v1',
           'ycy_tavern_card_auto_pins_v1',
           'ycy_tavern_alt_descriptions_v1',

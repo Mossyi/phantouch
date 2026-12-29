@@ -167,12 +167,22 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'reasoning-clear', usage: '/reasoning-clear', description: 'ST 1.20 一键清空最新 AI 回复的思维链', insertText: '/reasoning-clear', category: 'chat' },
   { name: 'chat-count', usage: '/chat-count', description: 'ST 1.20 统计当前对话有效楼层数到 {{pipe}}', insertText: '/chat-count', category: 'script' },
   { name: 'swipe-count', usage: '/swipe-count', description: 'ST 1.20 统计最新 AI 回复候选总数到 {{pipe}}', insertText: '/swipe-count', category: 'script' },
+  { name: 'personality-override', usage: '/personality-override [clear=true] [性格覆写文本]', description: 'ST 1.20.2 读取、设置或清除当前会话专属角色性格覆写', insertText: '/personality-override ', category: 'prompt' },
+  { name: 'scenario-override', usage: '/scenario-override [clear=true] [场景覆写文本]', description: 'ST 1.20.2 读取、设置或清除当前会话专属剧情场景覆写', insertText: '/scenario-override ', category: 'prompt' },
+  { name: 'exmes-override', usage: '/exmes-override [clear=true] [示例对话文本]', description: 'ST 1.20.2 读取、设置或清除当前会话专属示例对话覆写', insertText: '/exmes-override ', category: 'prompt' },
+  { name: 'main-prompt-override', usage: '/main-prompt-override [clear=true] [主提示词]', description: 'ST 1.20.2 读取、设置或清除当前会话专属主提示词覆写', insertText: '/main-prompt-override ', category: 'prompt' },
+  { name: 'setentryfield', usage: '/setentryfield [book=书名] [field=constant|vectorized|enabled|content] key=<词条> <值>', description: 'ST 1.20.2 按字段安全切换世界书词条属性（constant/vectorized 自动互斥）', insertText: '/setentryfield field=constant key= ', category: 'prompt' },
+  { name: 'messages', usage: '/messages [names=on|off] [role=user|assistant|system] [hidden=true|false] [0-10|-5--1]', description: 'STscript 按区间/角色/可见性批量读取多条消息正文到 {{pipe}}', insertText: '/messages -5--1', category: 'script' },
+  { name: 'test', usage: '/test left=A rule=eq|neq|gt|gte|lt|lte|in|nin|contains|not_contains right=B', description: 'STscript 通用布尔断言（输出 true/false 到 {{pipe}}）', insertText: '/test left={{pipe}} rule=eq right=', category: 'script' },
+  { name: 'match', usage: '/match find=/正则/flags [group=N] [源文本]', description: 'STscript 正则匹配提取（输出匹配串或分组 JSON 到 {{pipe}}）', insertText: '/match find=// ', category: 'script' },
+  { name: 'uniq', usage: '/uniq [列表]', description: 'STscript 数组/列表保序去重（/unique 官方别名）', insertText: '/uniq ', category: 'script' },
+  { name: 'sysname', usage: '/sysname [clear=true] [旁白显示名]', description: 'STscript 读取、设置或清除 /sys 与 /comment 的旁白显示名称', insertText: '/sysname ', category: 'chat' },
   { name: 'hotkeys', usage: '/hotkeys', description: '打开键盘快捷键速查表', insertText: '/hotkeys', category: 'chat' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
 
 export interface TavernAutocompleteSuggestion {
-  kind: 'command' | 'macro';
+  kind: 'command' | 'macro' | 'mention';
   token: string;
   insertText: string;
   description: string;
@@ -258,6 +268,16 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/bubble', insertText: '/bubble', description: '切换为气泡对话排版' },
   { kind: 'command', token: '/flat', insertText: '/flat', description: '切换为小说文档阅读排版' },
   { kind: 'command', token: '/single', insertText: '/single', description: 'ST 1.19 切换为纯享单页小说聚焦模式（隐去头像专注正文）' },
+  { kind: 'command', token: '/personality-override', insertText: '/personality-override ', description: 'ST 1.20.2 读写或清除本会话角色性格覆写' },
+  { kind: 'command', token: '/scenario-override', insertText: '/scenario-override ', description: 'ST 1.20.2 读写或清除本会话剧情场景覆写' },
+  { kind: 'command', token: '/exmes-override', insertText: '/exmes-override ', description: 'ST 1.20.2 读写或清除本会话示例对话覆写' },
+  { kind: 'command', token: '/main-prompt-override', insertText: '/main-prompt-override ', description: 'ST 1.20.2 读写或清除本会话主提示词覆写' },
+  { kind: 'command', token: '/setentryfield', insertText: '/setentryfield field=constant key= ', description: 'ST 1.20.2 切换世界书词条激活模式或正文（constant/vectorized 互斥）' },
+  { kind: 'command', token: '/messages', insertText: '/messages -5--1', description: 'STscript 批量读取楼层区间消息正文到 {{pipe}}' },
+  { kind: 'command', token: '/test', insertText: '/test left={{pipe}} rule=eq right=', description: 'STscript 布尔比较断言（输出 true/false）' },
+  { kind: 'command', token: '/match', insertText: '/match find=// ', description: 'STscript 正则捕获提取到 {{pipe}}' },
+  { kind: 'command', token: '/uniq', insertText: '/uniq ', description: 'STscript 列表去重（/unique 官方别名）' },
+  { kind: 'command', token: '/sysname', insertText: '/sysname ', description: 'STscript 读写 /sys 旁白显示名' },
   { kind: 'command', token: '/timeline', insertText: '/timeline', description: 'ST Timelines 打开长对话楼层时间轴快速导航' },
   { kind: 'command', token: '/tracker', insertText: '/tracker ', description: 'ST Tracker 打开场景状态追踪面板（或 /tracker auto 让 AI 同步）' },
   { kind: 'command', token: '/expression-list', insertText: '/expression-list ', description: 'ST 1.19 列出当前角色可用立绘表情（支持 filter 与 format=json|csv）' },
@@ -371,6 +391,16 @@ export const MACRO_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'macro', token: '{{charTags}}', insertText: '{{charTags}}', description: 'ST 1.20 当前角色卡的全部标签（逗号分隔）' },
   { kind: 'macro', token: '{{mesId}}', insertText: '{{mesId}}', description: 'ST 1.20 最新一条消息的楼层索引（0 起）' },
   { kind: 'macro', token: '{{lastReasoning}}', insertText: '{{lastReasoning}}', description: 'ST 1.20 最新一条 AI 消息的思维链正文' },
+  { kind: 'macro', token: '{{lastUserMessageId}}', insertText: '{{lastUserMessageId}}', description: 'ST 1.20 最新一条用户消息楼层号（0 起）' },
+  { kind: 'macro', token: '{{lastCharMessageId}}', insertText: '{{lastCharMessageId}}', description: 'ST 1.20 最新一条角色回复楼层号（0 起）' },
+  { kind: 'macro', token: '{{loreBefore}}', insertText: '{{loreBefore}}', description: 'ST Macros 2.0 角色定义前激活的世界书内容' },
+  { kind: 'macro', token: '{{loreAfter}}', insertText: '{{loreAfter}}', description: 'ST Macros 2.0 角色定义后激活的世界书内容' },
+  { kind: 'macro', token: '{{personaDescription}}', insertText: '{{personaDescription}}', description: 'ST Macros 2.0 玩家人设完整描述' },
+  { kind: 'macro', token: '{{epoch}}', insertText: '{{epoch}}', description: 'ST Macros 2.0 当前 Unix 秒级时间戳' },
+  { kind: 'macro', token: '{{chatStartDate}}', insertText: '{{chatStartDate}}', description: 'ST Macros 2.0 当前对话开始日期' },
+  { kind: 'macro', token: '{{chatStartTime}}', insertText: '{{chatStartTime}}', description: 'ST Macros 2.0 当前对话开始时间' },
+  { kind: 'macro', token: '{{lastMessageDate}}', insertText: '{{lastMessageDate}}', description: 'ST Macros 2.0 最近一条消息日期' },
+  { kind: 'macro', token: '{{lastMessageTime}}', insertText: '{{lastMessageTime}}', description: 'ST Macros 2.0 最近一条消息时间' },
 ];
 
 export interface TavernAutocompleteContextOptions {
@@ -378,6 +408,8 @@ export interface TavernAutocompleteContextOptions {
   chatVariableKeys?: string[];
   globalVariableKeys?: string[];
   outletNames?: string[];
+  /** Wave 71: 群聊模式下的参演成员列表，用于输入框 `@` 点名自动补全 */
+  groupMembers?: Array<{ name: string; nickname?: string; muted?: boolean }>;
 }
 
 export const getTavernInputAutocompleteSuggestions = (
@@ -452,6 +484,38 @@ export const getTavernInputAutocompleteSuggestions = (
         replaceEnd: cursor,
         items,
       };
+    }
+  }
+  // 3. Wave 71: 群聊模式下检测 `@成员名` 点名自动补全（配合 @点名优先 发言策略）
+  if (options?.groupMembers && options.groupMembers.length > 0) {
+    const mentionMatch = head.match(/(?:^|[\s,，。！？(（])@([^\s@]{0,24})$/);
+    if (mentionMatch) {
+      const q = mentionMatch[1].toLowerCase();
+      const atLen = mentionMatch[1].length + 1;
+      const items: TavernAutocompleteSuggestion[] = options.groupMembers
+        .filter((m) => {
+          if (!q) return true;
+          return m.name.toLowerCase().includes(q) || (m.nickname ? m.nickname.toLowerCase().includes(q) : false);
+        })
+        .slice(0, 8)
+        .map((m) => {
+          const displayName = (m.nickname || m.name).trim();
+          return {
+            kind: 'mention',
+            token: `@${displayName}`,
+            insertText: `@${displayName} `,
+            description: m.muted
+              ? `群成员${m.nickname && m.nickname !== m.name ? `（原名 ${m.name}）` : ''} · 已静音`
+              : `点名群成员${m.nickname && m.nickname !== m.name ? `（原名 ${m.name}）` : ''}接话`,
+          };
+        });
+      if (items.length > 0) {
+        return {
+          replaceStart: cursor - atLen,
+          replaceEnd: cursor,
+          items,
+        };
+      }
     }
   }
   return null;

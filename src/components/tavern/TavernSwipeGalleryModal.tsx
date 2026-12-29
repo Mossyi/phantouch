@@ -171,7 +171,7 @@ export const TavernSwipeGalleryModal: React.FC<Props> = ({
                       </span>
                     )}
                     <span className="text-[10px] text-slate-400">
-                      {item.charCount} 字 · ~{item.estTokens} tok{item.modelName ? ` · ${item.modelName}` : ''}
+                      {item.charCount} 字 · ~{item.estTokens} tok{item.modelName ? ` · ${item.modelName}` : ''}{item.timestamp ? ` · ${new Date(item.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}
                     </span>
                   </div>
 

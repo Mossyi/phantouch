@@ -28,13 +28,74 @@ export const parseRetryAfterHeaderMs = (headers?: Headers | null): number | unde
 export const normalizeLlmFinishReason = (raw: unknown): LlmFinishReason | undefined => {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (!s) return undefined;
-  if (s === 'length' || s === 'max_tokens' || s === 'max_output_tokens') return 'length';
-  if (s === 'content_filter' || s === 'safety' || s === 'recitation' || s === 'prohibited_content' || s === 'blocklist' || s === 'spii' || s === 'refusal') {
+  if (s === 'length' || s === 'max_tokens' || s === 'max_output_tokens' || s === 'model_length' || s === 'model_context_window_exceeded') return 'length';
+  if (
+    s === 'content_filter'
+    || s === 'safety'
+    || s === 'recitation'
+    || s === 'prohibited_content'
+    || s === 'blocklist'
+    || s === 'spii'
+    || s === 'image_safety'
+    || s === 'refusal'
+  ) {
     return 'content_filter';
   }
   if (s === 'tool_calls' || s === 'tool_use' || s === 'function_call') return 'tool_calls';
   if (s === 'stop' || s === 'end_turn' || s === 'stop_sequence') return 'stop';
   return undefined;
+};
+
+/**
+ * Wave 71 (ST 1.20.2 `#6526` / `24574d57` 对齐):
+ * 当模型服务端提前中止回复（达到 Max Tokens 上限、触发安全过滤/版权拦截、或提示词被阻断）时，
+ * 返回面向用户的清晰中文提示文案；若已开启自动续写则跳过长度截断提示避免重复打扰。
+ */
+export const describeEarlyStopWarning = (
+  usage?: LlmUsageStats | null,
+  options?: { maxTokens?: number; autoContinueEnabled?: boolean },
+): string | null => {
+  if (!usage) return null;
+  const blocked = typeof usage.blockedPromptReason === 'string' ? usage.blockedPromptReason.trim().toUpperCase() : '';
+  if (blocked) {
+    return `模型服务端拦截了本次提示词（${blocked}），请调整措辞或切换安全过滤设置。`;
+  }
+  const rawUpper = typeof usage.rawFinishReason === 'string' ? usage.rawFinishReason.trim().toUpperCase() : '';
+  if (
+    usage.finishReason === 'length'
+    || rawUpper === 'MAX_TOKENS'
+    || rawUpper === 'MAX_OUTPUT_TOKENS'
+    || rawUpper === 'MODEL_LENGTH'
+    || rawUpper === 'LENGTH'
+    || rawUpper === 'MODEL_CONTEXT_WINDOW_EXCEEDED'
+  ) {
+    if (options?.autoContinueEnabled) return null;
+    const limit = typeof options?.maxTokens === 'number' && options.maxTokens > 0
+      ? Math.round(options.maxTokens)
+      : undefined;
+    return limit
+      ? `回复已达最大输出长度上限（${limit} tokens，含思考过程），可点击续写或调大 Max Tokens。`
+      : '回复已达最大输出长度上限，可点击续写或调大 Max Tokens。';
+  }
+  if (rawUpper === 'RECITATION') {
+    return '模型服务端因疑似版权文本背诵中止了本次回复（RECITATION）。';
+  }
+  if (
+    usage.finishReason === 'content_filter'
+    || rawUpper === 'CONTENT_FILTER'
+    || rawUpper === 'SAFETY'
+    || rawUpper === 'PROHIBITED_CONTENT'
+    || rawUpper === 'BLOCKLIST'
+    || rawUpper === 'SPII'
+    || rawUpper === 'IMAGE_SAFETY'
+    || rawUpper === 'REFUSAL'
+  ) {
+    return `模型内容安全过滤中止了本次回复（${rawUpper || 'CONTENT_FILTER'}）。`;
+  }
+  if (rawUpper === 'OTHER') {
+    return '模型服务端因未指定原因提前中止了本次回复（OTHER）。';
+  }
+  return null;
 };
 
 export interface LlmTokenLogprob {
@@ -61,6 +122,10 @@ export interface LlmUsageStats {
   model?: string;
   /** 标准化结束原因（用于精准检测 max_tokens 截断与安全审查拦截） */
   finishReason?: LlmFinishReason;
+  /** Wave 71 (ST #6526): 供应商原始结束原因（如 MAX_TOKENS / SAFETY / RECITATION / OTHER） */
+  rawFinishReason?: string;
+  /** Wave 71 (ST #6526): 提示词被供应商直接拦截的原因（如 Gemini promptFeedback.blockReason） */
+  blockedPromptReason?: string;
 }
 
 export interface NativeToolDefinition {
@@ -826,14 +891,20 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     }
   }
 
-  const thinkingBudget = typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 1024
+  const rawThinkingBudget = typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 1024
     ? Math.min(32_768, Math.round(params.thinkingBudget))
     : 0;
+  // Wave 71: Claude Opus 4.7 强制仅支持 adaptive 思考，若沿用旧保存的 budget_tokens 会触发 HTTP 400
+  const isOpus47 = /claude-opus-4-7/i.test(params.model || '');
+  const thinkingBudget = isOpus47 ? 0 : rawThinkingBudget;
   const isAdaptiveClaude = /claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|haiku-5|fable)/i.test(params.model || '');
+  const isEffortSupportedClaude = /claude-(?:opus-4-[567]|sonnet-4-6|opus-5|sonnet-5|haiku-5|fable)/i.test(params.model || '');
   const isSamplingLockedClaude5 = isClaude5SamplingLockedModel(params.model);
-  const useAdaptiveThinking = thinkingBudget === 0
-    && isAdaptiveClaude
-    && Boolean(params.reasoningEffort && params.reasoningEffort !== 'none');
+  const useAdaptiveThinking = isAdaptiveClaude
+    && (
+      (thinkingBudget === 0 && Boolean(params.reasoningEffort && params.reasoningEffort !== 'none'))
+      || (isOpus47 && rawThinkingBudget > 0 && params.reasoningEffort !== 'none')
+    );
   const thinkingActive = thinkingBudget > 0 || useAdaptiveThinking;
 
   // ST 1.19 `fixThinkingPrefill`：Anthropic 开启思考模式时拒绝末尾 Assistant Prefill。
@@ -890,8 +961,8 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     ? 'low'
     : params.reasoningEffort === 'xhigh'
       ? 'max'
-      : params.reasoningEffort;
-  const includeEffortOutputConfig = isAdaptiveClaude && Boolean(adaptiveEffort && adaptiveEffort !== 'none');
+      : (params.reasoningEffort || (isOpus47 && rawThinkingBudget > 0 ? 'high' : undefined));
+  const includeEffortOutputConfig = isEffortSupportedClaude && Boolean(adaptiveEffort && adaptiveEffort !== 'none');
   const safeAnthropicCustomBody = params.customBody && typeof params.customBody === 'object' && !Array.isArray(params.customBody)
     ? Object.fromEntries(
         Object.entries(params.customBody).filter(([k]) => !['model', 'messages', 'stream', 'tools'].includes(k)),
@@ -921,8 +992,11 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
             output_config: { effort: adaptiveEffort },
           }
         : isSamplingLockedClaude5
-          ? {}
+          ? {
+              ...(includeEffortOutputConfig ? { output_config: { effort: adaptiveEffort } } : {}),
+            }
           : {
+              ...(includeEffortOutputConfig ? { output_config: { effort: adaptiveEffort } } : {}),
               ...(!(params.excludeBodyParams || []).includes('temperature')
                 ? { temperature: Math.min(1, Math.max(0, params.temperature)) }
                 : {}),
@@ -933,7 +1007,8 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
                 : {}),
               ...(typeof params.topK === 'number' ? { top_k: params.topK } : {}),
             }),
-    ...(params.stop && params.stop.length > 0 ? { stop_sequences: params.stop.slice(0, 4) } : {}),
+    // Wave 71: Anthropic 支持最多 8191 条 stop_sequences，解除误用 OpenAI 4 条上限，完整匹配酒馆 12+ 停止词预设
+    ...(params.stop && params.stop.length > 0 ? { stop_sequences: params.stop.slice(0, 16) } : {}),
   };
   const body = mergeCustomBodyOverrides(baseBody, safeAnthropicCustomBody, ['model', 'messages', 'stream', 'tools']);
 
@@ -1308,7 +1383,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (body.thinking && Array.isArray(body.tools) && body.tools.length > 0) {
     betaFlags.push('interleaved-thinking-2025-05-14');
   }
-  if (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|haiku-5|fable)/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none') {
+  if (/claude-(?:opus-4-[567]|sonnet-4-6|opus-5|sonnet-5|haiku-5|fable)/i.test(params.model || '') && (params.reasoningEffort && params.reasoningEffort !== 'none' || (/claude-opus-4-7/i.test(params.model || '') && typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 1024))) {
     betaFlags.push('effort-2025-11-24');
   }
   if (Number(body.max_tokens) > 8_192) {
@@ -1388,17 +1463,19 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     const totalInputTokens = Number.isFinite(rawInputTokens)
       ? rawInputTokens + (Number.isFinite(cachedTokens) && cachedTokens > 0 ? cachedTokens : 0) + (Number.isFinite(cacheCreationTokens) && cacheCreationTokens > 0 ? cacheCreationTokens : 0)
       : NaN;
-    const finishReason = normalizeLlmFinishReason(parsed?.stop_reason);
+    const rawStopReason = typeof parsed?.stop_reason === 'string' && parsed.stop_reason.trim() ? parsed.stop_reason.trim() : undefined;
+    const finishReason = normalizeLlmFinishReason(rawStopReason);
     return {
       content: replyText,
       thinking: thinkingText,
-      usage: (Number.isFinite(totalInputTokens) || Number.isFinite(completionTokens) || finishReason) ? {
+      usage: (Number.isFinite(totalInputTokens) || Number.isFinite(completionTokens) || finishReason || rawStopReason) ? {
         ...(Number.isFinite(totalInputTokens) ? { promptTokens: totalInputTokens } : {}),
         ...(Number.isFinite(completionTokens) ? { completionTokens } : {}),
         ...(Number.isFinite(totalInputTokens) && Number.isFinite(completionTokens) ? { totalTokens: totalInputTokens + completionTokens } : {}),
         ...(Number.isFinite(cachedTokens) && cachedTokens > 0 ? { cachedTokens } : {}),
         ...(Number.isFinite(cacheCreationTokens) && cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
         ...(finishReason ? { finishReason } : {}),
+        ...(rawStopReason ? { rawFinishReason: rawStopReason } : {}),
         model: params.model,
       } : undefined,
       ...(citations.length > 0 ? { citations } : {}),
@@ -1432,6 +1509,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   let cachedTokens: number | undefined;
   let cacheCreationTokens: number | undefined;
   let finishReason: LlmFinishReason | undefined;
+  let rawFinishReason: string | undefined;
   let streamError = '';
   const streamCitations: LlmWebCitation[] = [];
   const seenStreamCit = new Set<string>();
@@ -1497,6 +1575,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
         }
       } else if (parsed?.type === 'message_delta') {
         if (parsed?.delta?.stop_reason) {
+          rawFinishReason = String(parsed.delta.stop_reason).trim() || rawFinishReason;
           finishReason = normalizeLlmFinishReason(parsed.delta.stop_reason) ?? finishReason;
         }
         if (parsed?.usage) {
@@ -1564,13 +1643,14 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   return {
     content: reply,
     thinking: thinking.trim(),
-    usage: (promptTokens !== undefined || completionTokens !== undefined || finishReason) ? {
+    usage: (promptTokens !== undefined || completionTokens !== undefined || finishReason || rawFinishReason) ? {
       ...(promptTokens !== undefined ? { promptTokens } : {}),
       ...(completionTokens !== undefined ? { completionTokens } : {}),
       ...(promptTokens !== undefined && completionTokens !== undefined ? { totalTokens: promptTokens + completionTokens } : {}),
       ...(cachedTokens !== undefined && cachedTokens > 0 ? { cachedTokens } : {}),
       ...(cacheCreationTokens !== undefined && cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
       ...(finishReason ? { finishReason } : {}),
+      ...(rawFinishReason ? { rawFinishReason } : {}),
       model: params.model,
     } : undefined,
     ...(streamCitations.length > 0 ? { citations: streamCitations } : {}),
@@ -1656,7 +1736,13 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       }
     }
     const meta = parsed?.usageMetadata;
-    const candidateFinish = normalizeLlmFinishReason(candidates[0]?.finishReason ?? parsed?.promptFeedback?.blockReason);
+    const rawBlockReason = typeof parsed?.promptFeedback?.blockReason === 'string' && parsed.promptFeedback.blockReason.trim()
+      ? parsed.promptFeedback.blockReason.trim()
+      : undefined;
+    const rawCandidateFinish = typeof candidates[0]?.finishReason === 'string' && candidates[0].finishReason.trim()
+      ? candidates[0].finishReason.trim()
+      : undefined;
+    const candidateFinish = normalizeLlmFinishReason(rawCandidateFinish ?? rawBlockReason);
     const parseOptNum = (v: unknown): number | undefined => {
       if (v === null || v === undefined || v === '') return undefined;
       const n = Number(v);
@@ -1667,13 +1753,15 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     const totalTok = meta ? parseOptNum(meta.totalTokenCount) : undefined;
     const cachedTok = meta ? parseOptNum(meta.cachedContentTokenCount) : undefined;
     const thoughtTok = meta ? parseOptNum(meta.thoughtsTokenCount) : undefined;
-    const usage: LlmUsageStats | undefined = (meta || candidateFinish) ? {
+    const usage: LlmUsageStats | undefined = (meta || candidateFinish || rawCandidateFinish || rawBlockReason) ? {
       ...(promptTok !== undefined ? { promptTokens: promptTok } : {}),
       ...(compTok !== undefined ? { completionTokens: compTok } : {}),
       ...(totalTok !== undefined ? { totalTokens: totalTok } : {}),
       ...(cachedTok !== undefined && cachedTok > 0 ? { cachedTokens: cachedTok } : {}),
       ...(thoughtTok !== undefined && thoughtTok > 0 ? { reasoningTokens: thoughtTok } : {}),
       ...(candidateFinish ? { finishReason: candidateFinish } : {}),
+      ...(rawCandidateFinish ? { rawFinishReason: rawCandidateFinish } : {}),
+      ...(rawBlockReason ? { blockedPromptReason: rawBlockReason } : {}),
       model: params.model,
     } : undefined;
     return { textPiece, thoughtPiece, usage, citations, inlineImages, toolCalls };

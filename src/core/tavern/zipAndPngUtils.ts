@@ -456,3 +456,171 @@ export const buildZipBytes = (entries: Array<{ path: string; data: Uint8Array }>
   out.set(eocd, pos);
   return out;
 };
+
+/**
+ * Wave 71 (ST `character-card-parser.js` 对齐):
+ * 从原生 WebP 角色卡（含动图 WebP）的 RIFF `EXIF`（TIFF `UserComment` 0x9286 / `ImageDescription` 0x010E）
+ * 或 `XMP ` 元数据块中提取嵌入的 CCv2/CCv3 角色卡 JSON 或 Base64 载荷（零第三方依赖、严格越界防护）。
+ */
+export const extractWebpCardPayload = (input: ArrayBuffer | Uint8Array): string | null => {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength < 16 || bytes.byteLength > MAX_PNG_CARD_BYTES * 2) return null;
+  // RIFF .... WEBP
+  if (
+    bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46
+    || bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+  ) {
+    return null;
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoderUtf8 = new TextDecoder('utf-8', { fatal: false });
+
+  const decodeUtf16 = (slice: Uint8Array, littleEndian: boolean): string => {
+    const len = slice.byteLength - (slice.byteLength % 2);
+    const chars: string[] = [];
+    for (let i = 0; i < len; i += 2) {
+      const code = littleEndian ? (slice[i] | (slice[i + 1] << 8)) : ((slice[i] << 8) | slice[i + 1]);
+      if (code === 0) break;
+      chars.push(String.fromCharCode(code));
+    }
+    return chars.join('');
+  };
+
+  const cleanTextPayload = (raw: string): string | null => {
+    const trimmed = raw.replace(/^\uFEFF/, '').replace(/\u0000+$/g, '').trim();
+    if (!trimmed || trimmed.includes('\u0000')) return null;
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) return trimmed;
+    if (/^[A-Za-z0-9+/=\r\n]{24,}$/.test(trimmed)) return trimmed.replace(/\s+/g, '');
+    return null;
+  };
+
+  const decodeUserCommentBytes = (rawBytes: Uint8Array, tiffLittleEndian: boolean): string | null => {
+    if (rawBytes.byteLength === 0) return null;
+    if (rawBytes.byteLength >= 8) {
+      const prefix = decoderUtf8.decode(rawBytes.subarray(0, 8));
+      const body = rawBytes.subarray(8);
+      if (prefix.startsWith('ASCII')) {
+        return cleanTextPayload(decoderUtf8.decode(body));
+      }
+      if (prefix.startsWith('UNICODE')) {
+        // Check UTF-16 BOM or heuristics (UTF-8 sometimes mistakenly stored under UNICODE\0)
+        const asUtf8 = cleanTextPayload(decoderUtf8.decode(body));
+        if (asUtf8) return asUtf8;
+        if (body.byteLength >= 2 && body[0] === 0xff && body[1] === 0xfe) {
+          return cleanTextPayload(decodeUtf16(body.subarray(2), true));
+        }
+        if (body.byteLength >= 2 && body[0] === 0xfe && body[1] === 0xff) {
+          return cleanTextPayload(decodeUtf16(body.subarray(2), false));
+        }
+        return cleanTextPayload(decodeUtf16(body, tiffLittleEndian))
+          || cleanTextPayload(decodeUtf16(body, !tiffLittleEndian));
+      }
+      if (rawBytes.subarray(0, 8).every((b) => b === 0)) {
+        return cleanTextPayload(decoderUtf8.decode(body));
+      }
+    }
+    return cleanTextPayload(decoderUtf8.decode(rawBytes));
+  };
+
+  const extractFromTiffExif = (exifBytes: Uint8Array): string | null => {
+    let tiffStart = 0;
+    if (
+      exifBytes.byteLength >= 14
+      && exifBytes[0] === 0x45 && exifBytes[1] === 0x78 && exifBytes[2] === 0x69
+      && exifBytes[3] === 0x66 && exifBytes[4] === 0x00 && exifBytes[5] === 0x00
+    ) {
+      tiffStart = 6;
+    }
+    if (tiffStart + 8 > exifBytes.byteLength) return null;
+    const b0 = exifBytes[tiffStart];
+    const b1 = exifBytes[tiffStart + 1];
+    const littleEndian = b0 === 0x49 && b1 === 0x49;
+    const bigEndian = b0 === 0x4d && b1 === 0x4d;
+    if (!littleEndian && !bigEndian) return null;
+
+    const tv = new DataView(exifBytes.buffer, exifBytes.byteOffset + tiffStart, exifBytes.byteLength - tiffStart);
+    if (tv.getUint16(2, littleEndian) !== 42) return null;
+    const ifd0Offset = tv.getUint32(4, littleEndian);
+    const maxLen = exifBytes.byteLength - tiffStart;
+
+    const readIfd = (ifdOffset: number, depth = 0): string | null => {
+      if (depth > 3 || ifdOffset < 8 || ifdOffset + 2 > maxLen) return null;
+      const entryCount = tv.getUint16(ifdOffset, littleEndian);
+      if (entryCount > 256) return null;
+      let exifSubIfdOffset = 0;
+      for (let i = 0; i < entryCount; i += 1) {
+        const entryOff = ifdOffset + 2 + i * 12;
+        if (entryOff + 12 > maxLen) break;
+        const tag = tv.getUint16(entryOff, littleEndian);
+        const type = tv.getUint16(entryOff + 2, littleEndian);
+        const count = tv.getUint32(entryOff + 4, littleEndian);
+        const valueOrOffset = tv.getUint32(entryOff + 8, littleEndian);
+
+        if (tag === 0x8769) {
+          exifSubIfdOffset = valueOrOffset;
+          continue;
+        }
+        // UserComment (0x9286) or ImageDescription (0x010E)
+        if ((tag === 0x9286 || tag === 0x010e) && (type === 1 || type === 2 || type === 7) && count > 0 && count <= MAX_PNG_CARD_BYTES) {
+          const dataBytes = count <= 4
+            ? exifBytes.subarray(tiffStart + entryOff + 8, tiffStart + entryOff + 8 + count)
+            : (valueOrOffset + count <= maxLen
+                ? exifBytes.subarray(tiffStart + valueOrOffset, tiffStart + valueOrOffset + count)
+                : null);
+          if (dataBytes) {
+            const decoded = decodeUserCommentBytes(dataBytes, littleEndian);
+            if (decoded) return decoded;
+          }
+        }
+      }
+      if (exifSubIfdOffset > 0) {
+        const nested = readIfd(exifSubIfdOffset, depth + 1);
+        if (nested) return nested;
+      }
+      return null;
+    };
+
+    return readIfd(ifd0Offset, 0);
+  };
+
+  let offset = 12;
+  let chunkGuard = 0;
+  while (offset + 8 <= bytes.byteLength && chunkGuard < 512) {
+    chunkGuard += 1;
+    const fourcc = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+    const chunkSize = view.getUint32(offset + 4, true);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + chunkSize;
+    if (dataEnd > bytes.byteLength) break;
+
+    if (fourcc === 'EXIF') {
+      const exifPayload = bytes.subarray(dataStart, dataEnd);
+      const fromTiff = extractFromTiffExif(exifPayload);
+      if (fromTiff) return fromTiff;
+      const directUtf8 = cleanTextPayload(decoderUtf8.decode(exifPayload));
+      if (directUtf8) return directUtf8;
+    } else if (fourcc === 'XMP ') {
+      const xmpText = decoderUtf8.decode(bytes.subarray(dataStart, dataEnd));
+      const directXmp = cleanTextPayload(xmpText);
+      if (directXmp) return directXmp;
+      const tagMatches = [
+        ...xmpText.matchAll(/<(?:dc:description|rdf:li|st:chara|st:ccv3)[^>]*>([\s\S]*?)<\/(?:dc:description|rdf:li|st:chara|st:ccv3)>/gi),
+      ];
+      for (const m of tagMatches) {
+        const inner = (m[1] || '')
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'")
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&amp;/g, '&');
+        const cleaned = cleanTextPayload(inner);
+        if (cleaned) return cleaned;
+      }
+    }
+
+    offset = dataEnd + (chunkSize % 2);
+  }
+
+  return null;
+};
