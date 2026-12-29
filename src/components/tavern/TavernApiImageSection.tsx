@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Check, Image as ImageIcon, RefreshCw } from 'lucide-react';
 import {
   getTavernImageCredentialScope,
@@ -6,6 +6,13 @@ import {
   VOLCENGINE_PLAN_IMAGE_MODEL,
 } from '../../core/tavern/tavernData';
 import type { TavernImageModelConfig } from '../../core/tavern/tavernTypes';
+import {
+  loadTavernImageCaptionConfig,
+  saveTavernImageCaptionConfig,
+  TAVERN_CAPTION_PRESETS,
+  type TavernCaptionPresetId,
+  type TavernImageCaptionConfig,
+} from '../../core/tavern/tavernImageCaption';
 import {
   COMFYUI_DEFAULT_SAMPLER,
   COMFYUI_DEFAULT_SCHEDULER,
@@ -52,7 +59,9 @@ export const TavernApiImageSection: React.FC<TavernApiImageSectionProps> = ({
   localSdResourceMessage,
   imageSavedToast,
   handleImageConfigSave,
-}) => (
+}) => {
+  const [captionConfig, setCaptionConfig] = useState<TavernImageCaptionConfig>(() => loadTavernImageCaptionConfig());
+  return (
   <>
     <div className="flex items-start gap-3">
       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-pink-50 border border-pink-200 text-pink-600 shadow-sm">
@@ -556,5 +565,59 @@ export const TavernApiImageSection: React.FC<TavernApiImageSectionProps> = ({
       {imageSavedToast ? <Check className="h-4 w-4" /> : <ImageIcon className="h-4 w-4" />}
       {imageSavedToast ? '生图设置已保存' : '保存 AI 生图通道'}
     </button>
+
+    {/* ST 1.19 `extensions/caption` 可视化识图预设与宏模板配置 */}
+    <div className="space-y-2.5 rounded-2xl border border-indigo-200/80 bg-indigo-50/35 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[11px] font-black text-indigo-900">👁️ 图片识图描述模板（ST Caption）</div>
+          <div className="text-[9.5px] text-slate-500">
+            用户上传图片时自动生成文本记忆，提示词支持 {'{{char}}'} / {'{{user}}'} 宏展开，即时生效
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {(['objective', 'literary', 'ocr', 'custom'] as TavernCaptionPresetId[]).map((pid) => {
+            const label = pid === 'custom' ? '自定义' : TAVERN_CAPTION_PRESETS[pid].label.replace(/（默认）/, '');
+            const active = captionConfig.preset === pid;
+            return (
+              <button
+                key={pid}
+                type="button"
+                onClick={() => setCaptionConfig(saveTavernImageCaptionConfig({ preset: pid }))}
+                className={`rounded-lg px-2 py-0.5 text-[9.5px] font-bold transition ${
+                  active
+                    ? 'bg-indigo-600 text-white'
+                    : 'border border-indigo-200 bg-white text-slate-600 hover:bg-indigo-50'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <label className="block text-[10px] font-semibold text-slate-600">
+        <span>识图提问提示词（支持 {'{{char}}'} / {'{{user}}'} 宏）</span>
+        <textarea
+          rows={2}
+          maxLength={800}
+          value={captionConfig.prompt}
+          onChange={(e) => setCaptionConfig(saveTavernImageCaptionConfig({ preset: 'custom', prompt: e.target.value }))}
+          className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
+        />
+      </label>
+      <label className="block text-[10px] font-semibold text-slate-600">
+        <span>写入上下文的包装模板（必须包含 {'{{caption}}'}）</span>
+        <input
+          type="text"
+          maxLength={240}
+          value={captionConfig.template}
+          onChange={(e) => setCaptionConfig(saveTavernImageCaptionConfig({ template: e.target.value }))}
+          placeholder="[图片描述：{{caption}}]"
+          className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+        />
+      </label>
+    </div>
   </>
-);
+  );
+};

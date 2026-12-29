@@ -573,12 +573,14 @@ export const applyHideSummarizedMessages = <T extends { id: string; hiddenFromAi
   return { nextMessages, hiddenCount };
 };
 
-export const restoreHiddenSummarizedMessages = <T extends { hiddenFromAi?: boolean }>(
+export const restoreHiddenSummarizedMessages = <T extends { id?: string; role?: string; hiddenFromAi?: boolean }>(
   messages: readonly T[],
 ): { nextMessages: T[]; restoredCount: number } => {
   let restoredCount = 0;
   const nextMessages = messages.map((m) => {
     if (!m.hiddenFromAi) return m;
+    // Wave 72: 严格保护 /comment 私人批注（role=system 且 id=comment_*），严禁在“恢复全部可见”时意外泄露给 AI
+    if (m.role === 'system' && typeof m.id === 'string' && m.id.startsWith('comment_')) return m;
     restoredCount += 1;
     return { ...m, hiddenFromAi: false };
   });

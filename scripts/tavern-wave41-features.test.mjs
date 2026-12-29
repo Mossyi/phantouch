@@ -218,7 +218,7 @@ test('Wave 41-7: Source invariants & full UI/runtime wiring checks', () => {
   const chatTab = (fs.readFileSync(path.resolve('src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   const msgItem = fs.readFileSync(path.resolve('src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   const inspector = fs.readFileSync(path.resolve('src/components/tavern/TavernPromptInspectorModal.tsx'), 'utf8');
-  const apiTab = (fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
+  const apiTab = (fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8'));
   const cardsTab = (fs.readFileSync(path.resolve('src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernCardStudioModal.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernCardManagementBars.tsx'), 'utf8'));
 
   // Strict invariants

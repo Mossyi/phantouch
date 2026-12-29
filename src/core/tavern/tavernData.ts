@@ -2621,10 +2621,11 @@ export class TavernStore {
       }
       try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
     };
+    const saveRequestedAt = Date.now();
     const savePromise = (async (): Promise<boolean> => {
       try {
         if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
-          const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized, serializedByteSize);
+          const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized, serializedByteSize, saveRequestedAt);
           if (!isCurrent()) return repositorySaved;
           if (repositorySaved) {
             this.sessionMemoryCache.set(safeCardId, normalized);
@@ -2635,7 +2636,7 @@ export class TavernStore {
         }
         const localSaved = this.writeSessionMirror(safeCardId, serialized);
         if (localSaved) this.sessionMemoryCache.set(safeCardId, normalized);
-        const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized, serializedByteSize);
+        const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized, serializedByteSize, saveRequestedAt);
         if (!isCurrent()) return localSaved || repositorySaved;
         if (repositorySaved && !localSaved) {
           this.sessionMemoryCache.set(safeCardId, normalized);

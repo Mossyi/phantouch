@@ -278,6 +278,7 @@ test('Wave 5 #5: STscript /while, /break, /message-role, /message-name & autocom
   // 6. UI wiring sanity check
   const chatSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernChatTab.tsx'), 'utf8');
   assert.ok(chatSrc.includes('groupTagFilter') && chatSrc.includes('toggleArchivePin'));
-  const apiSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8');
+  const apiSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8');
   assert.ok(apiSrc.includes('queryTavernApiBalance') && apiSrc.includes('TAVERN_LOGIT_BIAS_PRESETS'));
 });

@@ -78,6 +78,8 @@ export interface TavernJailbreakMarkerSlots {
   /** Wave 45: ST 精细化世界书前/后槽位（与 worldbook 兼容并存） */
   worldbook_before?: string;
   worldbook_after?: string;
+  /** Wave 72: 独立承载 EM/AN 槽位世界书与 Data Bank RAG，避免细粒度 worldInfoBefore/After 启用时被跳过丢弃 */
+  worldbook_extra?: string;
   /** 若调用方已在世界书组装阶段应用过 wiFormat，则置 true 防止编译阶段二次重复包裹 */
   worldbookFormatted?: boolean;
   char_card?: string;
@@ -1070,35 +1072,57 @@ const isToolBoundaryMessage = (msg: unknown): boolean => {
   return false;
 };
 
+const formatFoldedSpeakerContent = (name: string | undefined, content: string): string => {
+  const trimmed = content.trim();
+  if (!trimmed || !name) return trimmed;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`^${escaped}\\s*[:：]`, 'i').test(trimmed)) return trimmed;
+  return `${name}: ${trimmed}`;
+};
+
 const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
   list: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })>,
   preserveToolBoundaries = false,
+  foldCrossSpeakerNames = false,
 ): Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> => {
   const out: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [];
   for (const item of list) {
+    const hasMedia = (Array.isArray(item.images) && item.images.length > 0)
+      || (Array.isArray(item.audios) && item.audios.length > 0);
+    // Wave 72: 剔除无正文且无多模态附件的纯空消息，防止严格端点（Claude/Gemini）报 HTTP 400
+    if (!item.content.trim() && !hasMedia && !(preserveToolBoundaries && isToolBoundaryMessage(item))) {
+      continue;
+    }
     const prev = out[out.length - 1];
     const blockedByToolBoundary = preserveToolBoundaries && (isToolBoundaryMessage(prev) || isToolBoundaryMessage(item));
     const blockedByCacheBoundary = prev?.role === 'system' && prev.cacheControl === true && item.cacheControl !== true;
-    const blockedBySpeakerBoundary = Boolean(
+    const hasCrossSpeakerDiff = Boolean(
       prev && prev.role !== 'system' && prev.name && item.name && prev.name !== item.name,
     );
+    const blockedBySpeakerBoundary = hasCrossSpeakerDiff && !foldCrossSpeakerNames;
     if (prev && prev.role === item.role && !blockedByToolBoundary && !blockedByCacheBoundary && !blockedBySpeakerBoundary) {
-      const mergedContent = [prev.content, item.content].filter((part) => part && part.trim()).join('\n\n');
+      const prevText = hasCrossSpeakerDiff ? formatFoldedSpeakerContent(prev.name, prev.content) : prev.content;
+      const itemText = hasCrossSpeakerDiff ? formatFoldedSpeakerContent(item.name, item.content) : item.content;
+      const mergedContent = [prevText, itemText].filter((part) => part && part.trim()).join('\n\n');
       const prevImages = Array.isArray(prev.images) ? prev.images : [];
       const nextImages = Array.isArray(item.images) ? item.images : [];
       const mergedImages = prevImages.length || nextImages.length ? [...prevImages, ...nextImages].slice(0, 3) : undefined;
       const prevAudios = Array.isArray(prev.audios) ? prev.audios : [];
       const nextAudios = Array.isArray(item.audios) ? item.audios : [];
       const mergedAudios = prevAudios.length || nextAudios.length ? [...prevAudios, ...nextAudios].slice(0, 2) : undefined;
-      out[out.length - 1] = {
+      const nextEntry: T | (TavernJailbreakMessage & { id: string; timestamp: number }) = {
         ...prev,
-        ...(prev.name || item.name ? { name: prev.name || item.name } : {}),
+        ...(hasCrossSpeakerDiff
+          ? { name: undefined }
+          : (prev.name || item.name ? { name: prev.name || item.name } : {})),
         ...(item.role === 'user' && (nextImages.length || nextAudios.length) && item.id ? { id: item.id } : {}),
         content: mergedContent,
         ...(prev.cacheControl || item.cacheControl ? { cacheControl: true } : {}),
         ...(mergedImages ? { images: mergedImages } : {}),
         ...(mergedAudios ? { audios: mergedAudios } : {}),
       };
+      if (hasCrossSpeakerDiff) delete (nextEntry as any).name;
+      out[out.length - 1] = nextEntry;
     } else {
       out.push({ ...item });
     }
@@ -1165,7 +1189,8 @@ const applyPromptPostProcessing = <T extends TavernJailbreakMessage>(
         ? { ...msg, role: 'user' as const }
         : msg
     ));
-    let merged = mergeAdjacentMessages(converted, preserveToolBoundaries);
+    // Wave 72: 严格/半严格角色交替模式下必须跨不同发言人合并同角色消息（自动折叠 Name: 前缀），防止群聊触发 Claude/Gemini HTTP 400
+    let merged = mergeAdjacentMessages(converted, preserveToolBoundaries, true);
     if ((mode === 'strict' || mode === 'strict_tools') && (merged.length === 0 || merged[0].role !== 'user')) {
       merged = [
         {
@@ -1659,6 +1684,21 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     );
     const hasExplicitGranularWbSlots = input.markerSlots?.worldbook_before !== undefined
       || input.markerSlots?.worldbook_after !== undefined;
+    const extraWbWrapped = wrapWb(String(input.markerSlots?.worldbook_extra || ''));
+    const rawWbAfter = String(
+      input.markerSlots?.worldbook_after !== undefined
+        ? input.markerSlots.worldbook_after
+        : (!hasExplicitGranularWbSlots && !presentMarkers.has('worldbook_before') ? (input.markerSlots?.worldbook || '') : ''),
+    );
+    const wrappedWbAfter = wrapWb(rawWbAfter);
+    const combinedWbAfter = (hasGranularWb && presentMarkers.has('worldbook_after') && extraWbWrapped)
+      ? [wrappedWbAfter, extraWbWrapped].filter(Boolean).join('\n\n')
+      : wrappedWbAfter;
+    const expandGranularSlot = (rawSlot: string): string => {
+      const trimmed = rawSlot.trim();
+      if (!trimmed) return '';
+      return expandPresetMacros(trimmed, macroContext, vars).trim();
+    };
     const slotMap: Record<Exclude<TavernJailbreakMarkerId, 'chat_history'>, string> = input.markerSlots
       ? {
           worldbook: wrapWb(String(input.markerSlots.worldbook || '')),
@@ -1667,26 +1707,22 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
               ? input.markerSlots.worldbook_before
               : ((!hasExplicitGranularWbSlots || !presentMarkers.has('worldbook_after')) ? (input.markerSlots.worldbook || '') : ''),
           )),
-          worldbook_after: wrapWb(String(
-            input.markerSlots.worldbook_after !== undefined
-              ? input.markerSlots.worldbook_after
-              : (!hasExplicitGranularWbSlots && !presentMarkers.has('worldbook_before') ? (input.markerSlots.worldbook || '') : ''),
-          )),
+          worldbook_after: combinedWbAfter,
           char_card: String(input.markerSlots.char_card || '').trim(),
           char_description: hasExplicitGranularCharSlots
-            ? String(input.markerSlots.char_description || '').trim()
+            ? expandGranularSlot(String(input.markerSlots.char_description || ''))
             : String(input.markerSlots.char_card || '').trim(),
           char_personality: applyStFormatWrapper(
             preset.personalityFormat,
-            String(input.markerSlots.char_personality || '').trim(),
+            expandGranularSlot(String(input.markerSlots.char_personality || '')),
             macroContext,
           ),
           scenario: applyStFormatWrapper(
             preset.scenarioFormat,
-            String(input.markerSlots.scenario || '').trim(),
+            expandGranularSlot(String(input.markerSlots.scenario || '')),
             macroContext,
           ),
-          dialogue_examples: String(input.markerSlots.dialogue_examples || '').trim(),
+          dialogue_examples: expandGranularSlot(String(input.markerSlots.dialogue_examples || '')),
           player_profile: String(input.markerSlots.player_profile || '').trim(),
           memory: String(input.markerSlots.memory || '').trim(),
         }
@@ -1704,7 +1740,13 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
         };
     const unassignedParts: string[] = [];
     for (const slotKey of ['worldbook', 'player_profile', 'memory'] as const) {
-      if (slotKey === 'worldbook' && hasGranularWb) continue;
+      if (slotKey === 'worldbook' && hasGranularWb) {
+        // Wave 72: 若 worldbook_after 未启用，确保 EM/AN 世界书与 Data Bank RAG 仍通过未分配系统段送达模型
+        if (!presentMarkers.has('worldbook_after') && extraWbWrapped) {
+          unassignedParts.push(extraWbWrapped);
+        }
+        continue;
+      }
       if (!presentMarkers.has(slotKey) && slotMap[slotKey]) {
         unassignedParts.push(slotMap[slotKey]);
       }
@@ -2337,7 +2379,10 @@ const parseSillyTavernPreset = (
     }
 
     const content = typeof raw.content === 'string' ? raw.content : '';
-    if (!content.trim()) continue;
+    const cleanRefIdentifier = String(ref.identifier || '').trim().replace(/^st_+/i, '');
+    const isCanonicalOverrideSlot = (cleanRefIdentifier === 'main' || cleanRefIdentifier === 'jailbreak') && raw.forbid_overrides !== true;
+    // Wave 72: 保留空的 main/jailbreak 标准覆盖槽，确保角色卡 system_prompt / post_history_instructions 可按 ST 规则填入该槽位
+    if (!content.trim() && !isCanonicalOverrideSlot) continue;
     if (entries.length >= TAVERN_JAILBREAK_MAX_ENTRIES) break;
 
     const role = sanitizeRole(raw.role, 'system');
@@ -2369,7 +2414,7 @@ const parseSillyTavernPreset = (
     const entryIdx = entries.length;
     if (isInChat) explicitInChatIndices.add(entryIdx);
     entries.push(createEmptyTavernJailbreakEntry({
-      id: `st_${sanitizeId(ref.identifier, String(entries.length + 1))}`,
+      id: `st_${sanitizeId(cleanRefIdentifier || ref.identifier, String(entries.length + 1))}`,
       name: sanitizeName(raw.name, ref.identifier || `条目 ${entries.length + 1}`),
       enabled: effectiveEnabled,
       role,
@@ -2451,11 +2496,30 @@ const parseSillyTavernPreset = (
       : undefined
   );
   const continueNudgePrompt = optStr(obj.continue_nudge_prompt, 4_000);
-  const impersonationPrompt = optStr(obj.impersonation_prompt, 4_000);
+  const impersonationPrompt = optStr(obj.impersonation_prompt ?? obj.assistant_impersonation, 4_000);
   const newChatPrompt = optStr(obj.new_chat_prompt, 2_000);
   const newGroupChatPrompt = optStr(obj.new_group_chat_prompt, 2_000);
   const newExampleChatPrompt = optStr(obj.new_example_chat_prompt, 1_000);
   const groupNudgePrompt = optStr(obj.group_nudge_prompt, 2_000);
+
+  // Wave 72: 支持 ST Chat Completion 预设顶层 assistant_prefill（常见于 Claude 预填破甲包）
+  const topAssistantPrefill = optStr(obj.assistant_prefill, 4_000);
+  if (
+    topAssistantPrefill
+    && entries.length < TAVERN_JAILBREAK_MAX_ENTRIES
+    && !entries.some((e) => e.position === 'prefill' && e.enabled && e.content.trim())
+  ) {
+    entries.push(createEmptyTavernJailbreakEntry({
+      id: `st_assistant_prefill_${entries.length + 1}`,
+      name: '顶层回复预填 (Assistant Prefill)',
+      enabled: true,
+      role: 'assistant',
+      position: 'prefill',
+      depth: 0,
+      order: 100,
+      content: topAssistantPrefill,
+    }));
+  }
 
   const preset: TavernJailbreakPreset = {
     id: `jb_st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2709,9 +2773,24 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
   const prompts: Array<Record<string, unknown>> = [];
   const order: Array<{ identifier: string; enabled: boolean }> = [];
 
+  const usedExportIds = new Set<string>();
+  const resolveExportIdentifier = (rawId: string): string => {
+    let mapped = rawId;
+    if (rawId === 'st_main' || rawId === 'entry_prefix') mapped = 'main';
+    else if (rawId === 'st_jailbreak' || rawId === 'entry_post') mapped = 'jailbreak';
+    else if (rawId.startsWith('st_')) mapped = rawId.slice(3) || rawId;
+    if (!usedExportIds.has(mapped)) {
+      usedExportIds.add(mapped);
+      return mapped;
+    }
+    usedExportIds.add(rawId);
+    return rawId;
+  };
+
   const pushEntry = (entry: TavernJailbreakEntry, injectionPosition: 0 | 1) => {
+    const exportId = resolveExportIdentifier(entry.id);
     prompts.push({
-      identifier: entry.id,
+      identifier: exportId,
       name: entry.name,
       role: entry.role,
       content: entry.content,
@@ -2724,7 +2803,7 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
       ...(entry.cacheBreakpoint === true ? { cache_breakpoint: true } : {}),
       ...(entry.triggers && entry.triggers.length > 0 ? { injection_trigger: entry.triggers } : {}),
     });
-    order.push({ identifier: entry.id, enabled: entry.enabled });
+    order.push({ identifier: exportId, enabled: entry.enabled });
   };
 
   if (hasInterleavedMarkers(preset)) {
@@ -2815,7 +2894,6 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
     ...(preset.scenarioFormat ? { scenario_format: preset.scenarioFormat } : {}),
     ...(preset.personalityFormat ? { personality_format: preset.personalityFormat } : {}),
     ...(preset.namesBehavior !== undefined ? { names_behavior: preset.namesBehavior } : {}),
-    ...(preset.squashSystemMessages === true ? { squash_system_messages: true } : {}),
     ...(preset.continueNudgePrompt ? { continue_nudge_prompt: preset.continueNudgePrompt } : {}),
     ...(preset.impersonationPrompt ? { impersonation_prompt: preset.impersonationPrompt } : {}),
     ...(preset.newChatPrompt ? { new_chat_prompt: preset.newChatPrompt } : {}),

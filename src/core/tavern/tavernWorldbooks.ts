@@ -1482,11 +1482,12 @@ const evaluateWorldbookEligibility = (
       ? scanData.greetingIndex !== decoration.isGreeting
       : decoration.isGreeting > 0
   );
+  const normalizedTrigger = scanData?.trigger === 'swipe' ? 'regenerate' : scanData?.trigger;
   const eligible = entry.enabled && !decoration.dontActivate && !cooldown && !blockedByOnce && !greetingBlocked
     && !(entry.delay && messageCount < entry.delay)
     && !(decoration.activateOnlyAfter !== undefined && messageCount < decoration.activateOnlyAfter)
     && !(decoration.activateOnlyEvery !== undefined && (messageCount <= 0 || messageCount % decoration.activateOnlyEvery !== 0))
-    && !(entry.triggers?.length && scanData?.trigger && !entry.triggers.includes(scanData.trigger))
+    && !(entry.triggers?.length && normalizedTrigger && !entry.triggers.includes(normalizedTrigger))
     && matchesCharacterFilter(entry, scanData)
     && matchesPersonaFilter(entry, scanData);
   return { eligible, decoration, sticky, stale };
@@ -2425,6 +2426,12 @@ export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknow
       ...(entry.personaFilter ? { personaFilter: entry.personaFilter } : {}),
       ...(entry.vectorized ? { vectorized: true } : {}),
       ...(entry.automationId ? { automationId: entry.automationId, automation_id: entry.automationId } : {}),
+      ...(entry.matchPersonaDescription ? { matchPersonaDescription: true } : {}),
+      ...(entry.matchCharacterDescription ? { matchCharacterDescription: true } : {}),
+      ...(entry.matchCharacterPersonality ? { matchCharacterPersonality: true } : {}),
+      ...(entry.matchCharacterDepthPrompt ? { matchCharacterDepthPrompt: true } : {}),
+      ...(entry.matchScenario ? { matchScenario: true } : {}),
+      ...(entry.matchCreatorNotes ? { matchCreatorNotes: true } : {}),
       disable: !entry.enabled,
       case_sensitive: entry.caseSensitive ?? null,
       extensions: {
@@ -4058,7 +4065,9 @@ export const applyWorldbookDisplayOrderToEntries = (
   const nextEntries = sequence.map((entry, idx) => {
     const rank = direction === 'asc' ? idx : Math.max(0, total - 1 - idx);
     const newOrder = Math.min(999_999, start + rank * step);
-    const oldOrder = typeof entry.order === 'number' && Number.isFinite(entry.order) ? entry.order : 100;
+    const oldOrder = typeof entry.priority === 'number' && Number.isFinite(entry.priority)
+      ? entry.priority
+      : (typeof entry.order === 'number' && Number.isFinite(entry.order) ? entry.order : 100);
     if (preview.length < 5) {
       preview.push({
         id: entry.id,
@@ -4070,6 +4079,7 @@ export const applyWorldbookDisplayOrderToEntries = (
     return {
       ...entry,
       order: newOrder,
+      priority: newOrder,
     };
   });
   return { entries: nextEntries, start, step, direction, preview };

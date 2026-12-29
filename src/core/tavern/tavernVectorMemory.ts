@@ -218,10 +218,40 @@ export const getTavernVectorCacheStatsAsync = async (): Promise<{
   return { memoryEntries, indexedDbEntries };
 };
 
+// Wave 72 (ST 1.20.2 `45bfe1d9` / `9f6b770e`): 按命名空间串行化向量索引读写，并以代次版本号防止清空后在途请求复活脏向量
+const vectorNamespaceQueues = new Map<string, Promise<unknown>>();
+let globalVectorEpoch = 0;
+const namespaceVectorEpochs = new Map<string, number>();
+
+const getVectorNamespaceEpoch = (namespace: string): number =>
+  globalVectorEpoch + (namespaceVectorEpochs.get(namespace) || 0);
+
+const bumpVectorNamespaceEpoch = (namespace?: string): void => {
+  if (!namespace) {
+    globalVectorEpoch += 1;
+    namespaceVectorEpochs.clear();
+  } else {
+    namespaceVectorEpochs.set(namespace, (namespaceVectorEpochs.get(namespace) || 0) + 1);
+  }
+};
+
+const withVectorNamespaceLock = <T>(namespace: string, run: () => Promise<T>): Promise<T> => {
+  const key = namespace || '__global__';
+  const prev = vectorNamespaceQueues.get(key) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(run);
+  const tracked = next.then(() => undefined, () => undefined);
+  vectorNamespaceQueues.set(key, tracked);
+  void tracked.finally(() => {
+    if (vectorNamespaceQueues.get(key) === tracked) vectorNamespaceQueues.delete(key);
+  });
+  return next;
+};
+
 /**
  * Wave 48: 一键清空全部向量嵌入缓存（内存 LRU + IndexedDB 仓库）。
  */
 export const clearAllTavernVectorCacheAsync = async (): Promise<boolean> => {
+  bumpVectorNamespaceEpoch();
   memoryVectorCache.clear();
   const db = await openVectorDb();
   if (!db) return true;
@@ -1082,6 +1112,7 @@ export const getTavernVectorIndexStats = async (cardId?: string): Promise<Tavern
  * 清空指定角色或全部已缓存的向量索引（同步清理内存 LRU 与 IndexedDB）。
  */
 export const clearTavernVectorIndex = async (cardId?: string): Promise<number> => {
+  bumpVectorNamespaceEpoch(cardId);
   let removed = 0;
   if (!cardId) {
     removed = memoryVectorCache.size;
@@ -1158,7 +1189,9 @@ export const vectorizeChatMessagesBatch = async (
   if (!cardId) throw new Error('未选择角色卡');
   if (!options?.embedFn && !config.baseUrl) throw new Error('请先配置 Embedding API 地址');
 
-  const summaryModeFlag = config.summarizeBeforeEmbed && options?.summarizeFn ? 'sum1' : 'raw';
+  return withVectorNamespaceLock(cardId, async () => {
+    const startEpoch = getVectorNamespaceEpoch(cardId);
+    const summaryModeFlag = config.summarizeBeforeEmbed && options?.summarizeFn ? 'sum1' : 'raw';
   const summaryThreshold = Math.min(2_000, Math.max(80, Math.round(config.summarizeThreshold ?? 240)));
 
   const chunkItems: Array<{ id: string; text: string; hash: string; key: string; shouldSummarize: boolean }> = [];
@@ -1248,6 +1281,7 @@ export const vectorizeChatMessagesBatch = async (
     const now = Date.now();
     for (let i = 0; i < batch.length; i += 1) {
       const vec = vectors[i];
+      done += 1;
       if (!vec || vec.length === 0) continue;
       const item = batch[i];
       toStore.push({
@@ -1260,15 +1294,15 @@ export const vectorizeChatMessagesBatch = async (
         updatedAt: now,
       });
       newlyEmbedded += 1;
-      done += 1;
     }
-    if (toStore.length > 0) {
+    if (toStore.length > 0 && getVectorNamespaceEpoch(cardId) === startEpoch) {
       await putCachedVectorsBatch(toStore);
     }
     onProgress?.({ done, total, newlyEmbedded, summarized: summarizedCount, stage: 'embedding' });
   }
 
   return { totalChunks: total, newlyEmbedded, alreadyCached, summarizedCount };
+  });
 };
 
 export interface TavernVectorWorldbookCandidate {
@@ -1566,7 +1600,9 @@ export const vectorizeWorldbookEntriesBatch = async (
     const key = `worldbook_vec::${endpointTag}::${config.model}::${candidate.key}`;
     return { candidate, text, key, hash };
   });
-  const cachedMap = await getCachedVectorsBatch(prepared.map((p) => p.key));
+  return withVectorNamespaceLock('worldbook_vec', async () => {
+    const startEpoch = getVectorNamespaceEpoch('worldbook_vec');
+    const cachedMap = await getCachedVectorsBatch(prepared.map((p) => p.key));
   for (const item of prepared) {
     const cached = cachedMap.get(item.key);
     if (cached && cached.hash === item.hash && cached.vector.length > 0) {
@@ -1588,6 +1624,7 @@ export const vectorizeWorldbookEntriesBatch = async (
     const now = Date.now();
     for (let i = 0; i < batch.length; i += 1) {
       const vec = vectors[i];
+      done += 1;
       if (!vec || vec.length === 0) continue;
       const item = batch[i];
       toStore.push({
@@ -1600,15 +1637,15 @@ export const vectorizeWorldbookEntriesBatch = async (
         updatedAt: now,
       });
       newlyEmbedded += 1;
-      done += 1;
     }
-    if (toStore.length > 0) {
+    if (toStore.length > 0 && getVectorNamespaceEpoch('worldbook_vec') === startEpoch) {
       await putCachedVectorsBatch(toStore);
     }
     onProgress?.({ done, total, newlyEmbedded });
   }
 
   return { totalEntries: total, newlyEmbedded, alreadyCached };
+  });
 };
 
 /**
@@ -1617,7 +1654,8 @@ export const vectorizeWorldbookEntriesBatch = async (
 export const pruneNamespaceVectorsAsync = async (
   namespace: string,
   activeMessageIds: ReadonlySet<string> | Iterable<string>,
-): Promise<number> => {
+): Promise<number> => withVectorNamespaceLock(namespace, async () => {
+  bumpVectorNamespaceEpoch(namespace);
   const activeSet: ReadonlySet<string> = activeMessageIds instanceof Set
     ? activeMessageIds
     : new Set(activeMessageIds);
@@ -1652,4 +1690,4 @@ export const pruneNamespaceVectorsAsync = async (
       resolve(removed);
     }
   });
-};
+});

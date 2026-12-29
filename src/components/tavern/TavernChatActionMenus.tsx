@@ -33,6 +33,7 @@ export interface TavernHeaderMoreMenuItemsProps {
   hasGuidedPrompt: boolean;
   inputHistoryCount: number;
   hasChatSysPromptOverride: boolean;
+  chatOverrideCount?: number;
   showQrBar: boolean;
   chapterCount: number;
   summarizedHideableCount: number;
@@ -68,6 +69,7 @@ export const TavernHeaderMoreMenuItems: React.FC<TavernHeaderMoreMenuItemsProps>
   hasGuidedPrompt,
   inputHistoryCount,
   hasChatSysPromptOverride,
+  chatOverrideCount = 0,
   showQrBar,
   chapterCount,
   summarizedHideableCount,
@@ -161,8 +163,12 @@ export const TavernHeaderMoreMenuItems: React.FC<TavernHeaderMoreMenuItemsProps>
         {hasGuidedPrompt && <span className="rounded bg-violet-100 px-1 text-[8.5px] font-black text-violet-700">待生效</span>}
       </button>
       <button type="button" onClick={onToggleChatSysPromptBar} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700">
-        <span className="flex items-center gap-2"><span className="text-xs">📝</span>本会话系统指令</span>
-        {hasChatSysPromptOverride && <span className="rounded bg-emerald-100 px-1 text-[8.5px] font-black text-emerald-700">已覆写</span>}
+        <span className="flex items-center gap-2"><span className="text-xs">📝</span>本会话角色覆写</span>
+        {(chatOverrideCount > 0 || hasChatSysPromptOverride) && (
+          <span className="rounded bg-emerald-100 px-1 text-[8.5px] font-black text-emerald-700">
+            {chatOverrideCount > 0 ? `已覆写 ${chatOverrideCount} 项` : '已覆写'}
+          </span>
+        )}
       </button>
       <button type="button" onClick={onTogglePersonaSwitcher} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700">
         <span className="flex items-center gap-2"><span className="text-xs">🎭</span>1秒切玩家马甲</span>

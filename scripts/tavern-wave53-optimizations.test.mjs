@@ -83,7 +83,7 @@ test('Wave 53 #1: Rollup chunk inversion fixed and immersiveTemplateGeneration l
   assert.match(viteSrc, /return 'app-store';/);
   assert.doesNotMatch(viteSrc, /immersiveTemplateGeneration\.ts[\s\S]{0,120}'tavern-jailbreak'/);
 
-  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
+  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts') + '\n' + readSrc('src/components/tavern/tavernChatTransferRuntime.ts'));
   assert.doesNotMatch(chatSrc, /^import\s+.*immersiveTemplateGeneration/m);
   assert.match(chatSrc, /await import\('\.\.\/\.\.\/core\/tavern\/immersiveTemplateGeneration'\)/);
 });
@@ -103,7 +103,7 @@ test('Wave 53 #2 & #3: Fullscreen sandbox bridge wired, viewport/memo storms eli
   assert.match(msgItemSrc, /sandboxUserName/);
   assert.match(msgItemSrc, /sandboxVariables/);
 
-  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
+  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts') + '\n' + readSrc('src/components/tavern/tavernChatTransferRuntime.ts'));
   assert.doesNotMatch(chatSrc, /^import\s+.*from\s+['"]\.\.\/\.\.\/core\/tavern\/tavernJsonl['"]/m);
   assert.match(chatSrc, /await import\('\.\.\/\.\.\/core\/tavern\/tavernJsonl'\)/);
   assert.match(chatSrc, /const customTavernCss = useMemo\(/);
@@ -218,7 +218,7 @@ test('Wave 53 #5: StreamingSpeechSentenceBuffer avoids cursor drift when <think>
   const audioSrc = readSrc('src/core/tavern/sceneAudio.ts');
   assert.match(audioSrc, /bufferCache/);
 
-  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
+  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts') + '\n' + readSrc('src/components/tavern/tavernChatTransferRuntime.ts'));
   assert.match(chatSrc, /prefetchCustomTts/);
 });
 
@@ -316,7 +316,7 @@ test('Wave 53 #6 & #7: PNG export strips data-URI avatar bloat, single-pass JSON
   assert.match(vlistSrc, /useLayoutEffect/);
   assert.match(vlistSrc, /Math\.min\(count - 1, lo\)/);
 
-  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
+  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts') + '\n' + readSrc('src/components/tavern/tavernChatTransferRuntime.ts'));
   assert.match(chatSrc, /estimateTavernJailbreakReserveTokens\(jailbreakConfig/);
 });
 

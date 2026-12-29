@@ -2,8 +2,8 @@ const TavernApiAdvancedModelSection = lazy(() => import('./TavernApiAdvancedMode
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { isNonComposingEnter } from '../../utils/ime';
 import { DelimitedListInput } from './DelimitedListInput';
-const DataManagementPanel = lazy(() =>
-  import('../DataManagementPanel').then((m) => ({ default: m.DataManagementPanel })),
+const TavernApiBackupSection = lazy(() =>
+  import('./TavernApiBackupSection').then((m) => ({ default: m.TavernApiBackupSection })),
 );
 const TavernApiGenerationSection = lazy(() =>
   import('./TavernApiGenerationSection').then((m) => ({ default: m.TavernApiGenerationSection })),
@@ -22,8 +22,7 @@ import {
 import { TavernApiProtocol, TavernImageModelConfig, TavernInstructTemplate, TavernModelConfig, TavernReasoningEffort } from '../../core/tavern/tavernTypes';
 import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/instructTemplates';
 import { parseFlexibleExcludeList, parseFlexibleJsonOrYamlObject } from '../../core/ai/nativeProviderAdapters';
-import { getTavernStorageStats, type TavernStorageStats } from '../../core/tavern/tavernChatRepository';
-import { hydrateLargeTavernStorage, TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
+import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import {
   applyConnectionProfileFullSnapshot,
   applyConnectionProfileToConfig,
@@ -66,18 +65,16 @@ import {
   type TavernReasoningTemplateConfig,
 } from '../../core/tavern/tavernReasoningTemplates';
 import { inspectApiKeyPoolStatus, parseApiKeyPool, resetApiKeyPoolState } from '../../core/tavern/tavernKeyPool';
-import { TAVERN_LOGIT_BIAS_PRESETS, applyLogitBiasPreset, buildLogitBiasEntries, compileLogitBiasEntries, deleteCustomLogitBiasPreset, exportLogitBiasPresetsJson, importLogitBiasPresetsJson, loadCustomLogitBiasPresets, loadLogitBiasMetaMap, saveLogitBiasMetaMap, upsertCustomLogitBiasPreset, type TavernLogitBiasMetaRecord, type TavernLogitBiasPreset } from '../../core/tavern/tavernLogitBias';
+import {
+  loadCustomLogitBiasPresets,
+  loadLogitBiasMetaMap,
+  type TavernLogitBiasMetaRecord,
+  type TavernLogitBiasPreset,
+} from '../../core/tavern/tavernLogitBias';
 import {
   detectTavernBalanceProvider,
   queryTavernApiBalance,
 } from '../../core/tavern/tavernApiBalance';
-import {
-  loadTavernImageCaptionConfig,
-  saveTavernImageCaptionConfig,
-  TAVERN_CAPTION_PRESETS,
-  type TavernCaptionPresetId,
-  type TavernImageCaptionConfig,
-} from '../../core/tavern/tavernImageCaption';
 import {
   loadCustomModelBookmarks,
   removeCustomModelBookmark,
@@ -201,10 +198,7 @@ export const TavernApiTab: React.FC = () => {
   const [biasNoteDraft, setBiasNoteDraft] = useState('');
   const [logitBiasMeta, setLogitBiasMeta] = useState<Record<string, TavernLogitBiasMetaRecord>>(() => loadLogitBiasMetaMap());
   const [balanceState, setBalanceState] = useState<{ loading: boolean; ok?: boolean; summary?: string }>({ loading: false });
-  const [captionConfig, setCaptionConfig] = useState<TavernImageCaptionConfig>(() => loadTavernImageCaptionConfig());
   const [customModels, setCustomModels] = useState<TavernCustomModelBookmark[]>(() => loadCustomModelBookmarks());
-  const [storageStats, setStorageStats] = useState<TavernStorageStats | null>(null);
-  const [storageLoading, setStorageLoading] = useState(false);
   const [testState, setTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({ loading: false });
   const testAbortRef = useRef<AbortController | null>(null);
   const [imageConfig, setImageConfig] = useState<TavernImageModelConfig>(store.getTavernImageModelConfig());
@@ -315,23 +309,6 @@ export const TavernApiTab: React.FC = () => {
     localSdResourceRequestRef.current?.abort();
     testAbortRef.current?.abort();
   }, []);
-
-  const refreshStorageStats = async () => {
-    setStorageLoading(true);
-    try {
-      await hydrateLargeTavernStorage();
-      const stats = await getTavernStorageStats();
-      setStorageStats(stats);
-    } finally {
-      setStorageLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeSection === 'backup') {
-      void refreshStorageStats();
-    }
-  }, [activeSection]);
 
   // 「已保存」提示的自动消失定时器：组件卸载时必须清理，避免残留回调在卸载后触发状态更新。
   const toastTimersRef = useRef<number[]>([]);
@@ -1837,125 +1814,14 @@ export const TavernApiTab: React.FC = () => {
               handleImageConfigSave={handleImageConfigSave}
             />
           </Suspense>
-
-          {/* ST 1.19 `extensions/caption` 可视化识图预设与宏模板配置 */}
-          <div className="space-y-2.5 rounded-2xl border border-indigo-200/80 bg-indigo-50/35 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-[11px] font-black text-indigo-900">👁️ 图片识图描述模板（ST Caption）</div>
-                <div className="text-[9.5px] text-slate-500">
-                  用户上传图片时自动生成文本记忆，提示词支持 {'{{char}}'} / {'{{user}}'} 宏展开，即时生效
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {(['objective', 'literary', 'ocr', 'custom'] as TavernCaptionPresetId[]).map((pid) => {
-                  const label = pid === 'custom' ? '自定义' : TAVERN_CAPTION_PRESETS[pid].label.replace(/（默认）/, '');
-                  const active = captionConfig.preset === pid;
-                  return (
-                    <button
-                      key={pid}
-                      type="button"
-                      onClick={() => setCaptionConfig(saveTavernImageCaptionConfig({ preset: pid }))}
-                      className={`rounded-lg px-2 py-0.5 text-[9.5px] font-bold transition ${
-                        active
-                          ? 'bg-indigo-600 text-white'
-                          : 'border border-indigo-200 bg-white text-slate-600 hover:bg-indigo-50'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <label className="block text-[10px] font-semibold text-slate-600">
-              <span>识图提问提示词（支持 {'{{char}}'} / {'{{user}}'} 宏）</span>
-              <textarea
-                rows={2}
-                maxLength={800}
-                value={captionConfig.prompt}
-                onChange={(e) => setCaptionConfig(saveTavernImageCaptionConfig({ preset: 'custom', prompt: e.target.value }))}
-                className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
-              />
-            </label>
-            <label className="block text-[10px] font-semibold text-slate-600">
-              <span>写入上下文的包装模板（必须包含 {'{{caption}}'}）</span>
-              <input
-                type="text"
-                maxLength={240}
-                value={captionConfig.template}
-                onChange={(e) => setCaptionConfig(saveTavernImageCaptionConfig({ template: e.target.value }))}
-                placeholder="[图片描述：{{caption}}]"
-                className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-800 outline-none focus:border-indigo-400"
-              />
-            </label>
-          </div>
         </section>
       )}
 
-      {/* 4. 本地数据备份与迁移 */}
+      {/* 4. 本地数据备份与迁移（Wave 72 独立按需分包） */}
       {activeSection === 'backup' && (
-        <section className="rounded-3xl border border-pink-100/90 bg-white p-4 sm:p-5 shadow-[0_4px_20px_rgba(233,104,146,0.06)] text-slate-800 space-y-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-pink-50 border border-pink-200 text-pink-600 shadow-sm">
-              <Database className="h-5 w-5" />
-            </div>
-            <div>
-              <h4 className="text-sm font-black text-slate-800">本地数据备份与迁移</h4>
-              <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
-                管理酒馆本地角色卡、对话记录、世界书与配置，支持全量 JSON 导出与跨设备迁移码。
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/70 via-white to-teal-50/50 p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h5 className="text-xs font-black text-emerald-900">🛡️ IndexedDB 大容量防爆仓存储引擎</h5>
-                <p className="mt-0.5 text-[10px] text-slate-600">
-                  角色卡、长聊天历史、多分支树、世界书与 ST 插件均已由 IndexedDB 承接，突破浏览器 5MB 限制。
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={storageLoading}
-                onClick={() => void refreshStorageStats()}
-                className="flex shrink-0 items-center gap-1 rounded-xl border border-emerald-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3 w-3 ${storageLoading ? 'animate-spin' : ''}`} />
-                刷新容量
-              </button>
-            </div>
-            {storageStats && (
-              <div className="grid grid-cols-2 gap-2 text-[10.5px]">
-                <div className="rounded-xl border border-emerald-100 bg-white/90 px-2.5 py-2">
-                  <div className="text-[9.5px] font-bold text-slate-400">IndexedDB 仓库占用</div>
-                  <div className="mt-0.5 font-mono text-xs font-black text-emerald-700">
-                    {(storageStats.indexedDbBytes / (1024 * 1024)).toFixed(2)} MB
-                  </div>
-                  <div className="mt-0.5 text-[9px] text-slate-500">
-                    {storageStats.sessionCount} 会话 · {storageStats.archiveCount} 存档 · {storageStats.branchCount} 分支 · {storageStats.blobCount} 大资产包
-                  </div>
-                </div>
-                <div className="rounded-xl border border-pink-100 bg-white/90 px-2.5 py-2">
-                  <div className="text-[9.5px] font-bold text-slate-400">localStorage 轻量缓存</div>
-                  <div className="mt-0.5 font-mono text-xs font-black text-slate-700">
-                    {(storageStats.localStorageBytes / (1024 * 1024)).toFixed(2)} MB / ~5.00 MB
-                  </div>
-                  <div className="mt-0.5 text-[9px] text-slate-500">
-                    共 {storageStats.localStorageKeys} 个配置键（超限自动卸载至 IndexedDB）
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-2xl border border-pink-100 bg-pink-50/30 p-2 text-slate-800">
-            <Suspense fallback={<div className="p-4 text-center text-xs text-slate-400">正在加载本地备份管理面板…</div>}>
-              <DataManagementPanel compact />
-            </Suspense>
-          </div>
-        </section>
+        <Suspense fallback={<div className="rounded-3xl border border-pink-100/90 bg-white p-6 text-center text-xs text-slate-400">正在加载本地备份与存储统计面板…</div>}>
+          <TavernApiBackupSection />
+        </Suspense>
       )}
 
       {/* Wave 51 + 56 + 57: 未保存修改的吸底保存 / 重置浮条（含模型、生成、外观与生图配置页） */}

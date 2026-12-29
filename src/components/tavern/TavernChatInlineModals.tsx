@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, Code, Copy, Download, Pencil, RefreshCw, RotateCcw, Sparkles, Square, X } from 'lucide-react';
 import type { TavernDiagnosticReport } from '../../core/tavern/tavernDiagnostics';
 import { TAVERN_HOTKEY_BINDINGS, TAVERN_MARKDOWN_HOTKEY_BINDINGS } from '../../core/tavern/tavernHotkeys';
+import { toggleMarkdownSelection } from '../../core/tavern/tavernGeneration';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { isNonComposingEnter } from '../../utils/ime';
 
@@ -86,9 +87,36 @@ export const TavernEditMessageModal: React.FC<TavernEditMessageModalProps> = ({
           value={content}
           onChange={(event) => { setCopyNotice(''); onChangeContent(event.target.value); }}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if ((event.ctrlKey || event.metaKey) && isNonComposingEnter(event) && !pending && content.trim()) {
               event.preventDefault();
               onCommit();
+              return;
+            }
+            if (!pending && (event.ctrlKey || event.metaKey) && !event.altKey) {
+              let mdMarker = '';
+              if (event.shiftKey && event.code === 'Backquote') mdMarker = '~~';
+              else if (!event.shiftKey && event.code === 'KeyB') mdMarker = '**';
+              else if (!event.shiftKey && event.code === 'KeyI') mdMarker = '*';
+              else if (!event.shiftKey && event.code === 'KeyU') mdMarker = '__';
+              else if (!event.shiftKey && event.code === 'KeyK') mdMarker = '`';
+              if (mdMarker) {
+                event.preventDefault();
+                event.stopPropagation();
+                const el = event.currentTarget;
+                const res = toggleMarkdownSelection(
+                  content,
+                  el.selectionStart ?? content.length,
+                  el.selectionEnd ?? content.length,
+                  mdMarker,
+                );
+                setCopyNotice('');
+                onChangeContent(res.value);
+                window.requestAnimationFrame(() => {
+                  el.focus();
+                  el.setSelectionRange(res.selectionStart, res.selectionEnd);
+                });
+              }
             }
           }}
           rows={5}
@@ -97,7 +125,7 @@ export const TavernEditMessageModal: React.FC<TavernEditMessageModalProps> = ({
         />
         <div className="mt-1 flex items-center justify-between text-[9.5px] font-mono text-slate-400">
           <span>{content.length} 字 · ~{estimateTavernTokenCount(content)} tok</span>
-          <span>Ctrl+Enter 快速保存</span>
+          <span>Ctrl+B/I 格式 · Ctrl+Enter 快速保存</span>
         </div>
         {saveError && (
           <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">

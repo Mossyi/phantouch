@@ -29,6 +29,7 @@ import {
   normalizeAvatar,
 } from '../../core/tavern/tavernData';
 import {
+  budgetMesExampleBlocks,
   buildEnchantedSystemPrompt,
   detectNoticeStyleFirstGreeting,
   resolveCombinedWorldbookInjection,
@@ -529,6 +530,7 @@ import {
   resolveCardEffectiveJailbreakConfig,
   resolveCardEffectiveModelConfig,
   saveChatExampleOverride,
+  saveChatFieldOverride,
   saveChatSystemPromptOverride,
   loadChatFieldOverrides,
   type TavernChatSysPromptOverride,
@@ -2368,6 +2370,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   const [showChatSysPromptBar, setShowChatSysPromptBar] = useState(false);
   const [chatSysPromptDraft, setChatSysPromptDraft] = useState('');
   const [chatSysPromptMode, setChatSysPromptMode] = useState<'replace' | 'append'>('append');
+  const [chatOverridesVersion, setChatOverridesVersion] = useState(0);
   const [showPersonaSwitcherBar, setShowPersonaSwitcherBar] = useState(false);
   const [personaSwitcherVersion, setPersonaSwitcherVersion] = useState(0);
   const [showModelArenaModal, setShowModelArenaModal] = useState(false);
@@ -2405,6 +2408,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   };
   const [showV3AssetsModal, setShowV3AssetsModal] = useState(false);
   const toolBranchId = memoryState.sessionId || 'main';
+  const activeChatFieldOverrides = useMemo(
+    () => (void chatOverridesVersion, loadChatFieldOverrides(activeCard.id, toolBranchId)),
+    [activeCard.id, toolBranchId, chatOverridesVersion],
+  );
+  const activeChatExampleOverride = useMemo(
+    () => (void chatOverridesVersion, loadChatExampleOverride(activeCard.id, toolBranchId)),
+    [activeCard.id, toolBranchId, chatOverridesVersion],
+  );
+  const activeChatOverrideCount =
+    (chatSysPromptOverride ? 1 : 0)
+    + (activeChatFieldOverrides?.personality ? 1 : 0)
+    + (activeChatFieldOverrides?.scenario ? 1 : 0)
+    + (activeChatFieldOverrides?.sysName ? 1 : 0)
+    + (activeChatExampleOverride ? 1 : 0);
   const chapterMarks = useMemo(
     () => (void chapterMarksVersion, loadChatChapterMarks(activeCard.id, toolBranchId)),
     [activeCard.id, toolBranchId, chapterMarksVersion],
@@ -2419,7 +2436,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     () => computeSummarizedHidePlan(messages, memoryState.summarizedThroughMessageId, 4),
     [messages, memoryState.summarizedThroughMessageId],
   );
-  const hiddenFloorCount = useMemo(() => messages.filter((m) => m.hiddenFromAi).length, [messages]);
+  const hiddenFloorCount = useMemo(
+    () => messages.filter((m) => m.hiddenFromAi && !(m.role === 'system' && m.id.startsWith('comment_'))).length,
+    [messages],
+  );
   const handleHideSummarizedFloors = async () => {
     const owner = captureHistoryWrite();
     if (!owner) return;
@@ -5193,10 +5213,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       ].filter(Boolean).join('\n\n'),
       worldbook_before: combinedWb.beforeCharContext || '',
       worldbook_after: combinedWb.afterCharContext || '',
-      char_description: safeSpeaker.description || '',
+      worldbook_extra: [
+        combinedWb.beforeEmContext ? `【范例前世界书】\n${combinedWb.beforeEmContext}` : '',
+        combinedWb.afterEmContext ? `【范例后世界书】\n${combinedWb.afterEmContext}` : '',
+        combinedWb.beforeAnContext ? `【作者注释前世界书】\n${combinedWb.beforeAnContext}` : '',
+        combinedWb.afterAnContext ? `【作者注释后世界书】\n${combinedWb.afterAnContext}` : '',
+        dataBankContext || '',
+      ].filter(Boolean).join('\n\n'),
+      char_description: [
+        safeSpeaker.description || '',
+        safeSpeaker.detailedDescription || '',
+        participants.length > 1 ? groupAppendBlock : '',
+      ].filter(Boolean).join('\n\n'),
       char_personality: safeSpeaker.personality || '',
       scenario: safeSpeaker.scenario || '',
-      dialogue_examples: stripExamplesNow ? '' : (safeSpeaker.mesExamples || ''),
+      dialogue_examples: stripExamplesNow ? '' : budgetMesExampleBlocks(
+        safeSpeaker.mesExamples || '',
+        pinExamplesNow ? 8_000 : 2_400,
+        undefined,
+        activeScenePresetFormats.newExampleChatPrompt,
+      ),
       player_profile: isTavernPromptSectionEnabled(currentGen, 'player')
         ? buildTavernPlayerPromptContext(store.getPlayerProfile(), activeCard.id)
         : '',
@@ -5336,22 +5372,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
 
   const exportDebugDiagnostics = async () => {
     if (!debugDiagnostics) return;
-    const content = JSON.stringify(debugDiagnostics, null, 2);
-    const filename = `yiciyuan-tavern-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
     try {
-      if (Capacitor.isNativePlatform()) {
-        const saved = await Filesystem.writeFile({ path: filename, data: content, encoding: Encoding.UTF8, directory: Directory.Cache });
-        await Share.share({ title: '导出酒馆诊断报告', files: [saved.uri] });
-      } else {
-        const url = URL.createObjectURL(new Blob([content], { type: 'application/json;charset=utf-8' }));
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = filename;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
+      const { exportChatDiagnosticsFileAsync } = await import('./tavernChatTransferRuntime');
+      await exportChatDiagnosticsFileAsync(debugDiagnostics);
       showFeatureNotice('诊断报告已导出，不包含对话正文或 API 凭证');
     } catch (error) {
       setDebugTestError(error instanceof Error ? error.message : '诊断报告导出失败。');
@@ -5393,42 +5416,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     setDebugTestError('');
     try {
       const safePrompt = `${prompt}\n\n${TAVERN_DEBUG_IMMUTABLE_BOUNDARY}\n本次为调试器纯文本试跑，不得调用工具或声称执行了任何真实硬件动作。`;
-      const tavernModelConfig = store.getTavernModelConfig();
-      let reply = '';
-      const turnToolTraces: TavernToolTraceEntry[] = [];
-
-      if (tavernModelConfig.provider === 'dzmm') {
-        reply = await DZMMApiClient.chatWithCard({
-          apiToken: tavernModelConfig.apiKey,
-          model: tavernModelConfig.model,
-          userName: tavernModelConfig.userName,
-          card: activeCard,
-          messages: [{ role: 'user', content: testInput }],
-          context: '',
-          systemPrompt: safePrompt,
-          signal: controller.signal,
-        });
-      } else {
-        const useCustomModel = tavernModelConfig.provider === 'custom';
-        const client = new LLMClient({
-          ...llmConfig,
-          apiKey: useCustomModel ? tavernModelConfig.apiKey : llmConfig.apiKey,
-          baseUrl: useCustomModel ? tavernModelConfig.baseUrl : llmConfig.baseUrl,
-          model: useCustomModel ? tavernModelConfig.model : llmConfig.model,
-          selectedPersonaId: 'custom',
-        }, {
-          hardwareToolsEnabled: false,
-          generation: buildTavernAuxiliaryLlmGenerationOptions(tavernModelConfig),
-        });
-        const result = await client.sendMessage([{
-          id: `debug_${Date.now()}`,
-          role: 'user',
-          content: testInput,
-          timestamp: Date.now(),
-        }], [], safePrompt, controller.signal);
-        reply = result.reply;
-      }
-      if (!controller.signal.aborted) setDebugTestResult(sanitizeTavernVisibleContent(reply, false).trim() || '（模型返回了空内容。）');
+      const { runPromptDebugTestRuntime } = await import('./tavernChatTransferRuntime');
+      const cleaned = await runPromptDebugTestRuntime({
+        safePrompt,
+        testInput,
+        activeCard,
+        tavernModelConfig: store.getTavernModelConfig(),
+        llmConfig,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setDebugTestResult(cleaned);
     } catch (error: any) {
       if (error?.name !== 'AbortError' && !controller.signal.aborted) {
         setDebugTestError(error?.message || '试跑失败，请检查模型连接。');
@@ -10239,10 +10236,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             worldbook: worldbookSlotText,
             worldbook_before: combinedWorldbookResult.beforeCharContext || '',
             worldbook_after: combinedWorldbookResult.afterCharContext || '',
-            char_description: effectivePromptCard.description || '',
+            worldbook_extra: [
+              combinedWorldbookResult.beforeEmContext ? `【范例前世界书】\n${combinedWorldbookResult.beforeEmContext}` : '',
+              combinedWorldbookResult.afterEmContext ? `【范例后世界书】\n${combinedWorldbookResult.afterEmContext}` : '',
+              !hasActiveAuthorNote && combinedWorldbookResult.beforeAnContext ? `【作者注释前世界书】\n${combinedWorldbookResult.beforeAnContext}` : '',
+              !hasActiveAuthorNote && combinedWorldbookResult.afterAnContext ? `【作者注释后世界书】\n${combinedWorldbookResult.afterAnContext}` : '',
+            ].filter(Boolean).join('\n\n'),
+            char_description: [
+              isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? personaInjection.beforeCharContext : '',
+              effectivePromptCard.description || '',
+              effectivePromptCard.detailedDescription || '',
+              isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? personaInjection.afterCharContext : '',
+            ].filter(Boolean).join('\n\n'),
             char_personality: effectivePromptCard.personality || '',
-            scenario: effectivePromptCard.scenario || '',
-            dialogue_examples: stripExamplesNow ? '' : (effectivePromptCard.mesExamples || ''),
+            scenario: [
+              authorNoteState.position === 'before_scenario' ? authorNoteContextForScenario : '',
+              effectivePromptCard.scenario || '',
+              authorNoteState.position === 'after_scenario' ? authorNoteContextForScenario : '',
+            ].filter(Boolean).join('\n\n'),
+            dialogue_examples: stripExamplesNow ? '' : budgetMesExampleBlocks(
+              effectivePromptCard.mesExamples || '',
+              pinExamplesNow ? 8_000 : 2_400,
+              undefined,
+              presetFormats.newExampleChatPrompt,
+            ),
             player_profile: isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? playerContext : '',
             memory: [
               isTavernPromptSectionEnabled(currentGenerationConfig, 'memory')
@@ -10433,10 +10450,33 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
               worldbook: worldbookSlotText,
               worldbook_before: combinedWorldbookResult.beforeCharContext || '',
               worldbook_after: combinedWorldbookResult.afterCharContext || '',
-              char_description: effectivePromptCard.description || '',
+              worldbook_extra: [
+                combinedWorldbookResult.beforeEmContext ? `【范例前世界书】\n${combinedWorldbookResult.beforeEmContext}` : '',
+                combinedWorldbookResult.afterEmContext ? `【范例后世界书】\n${combinedWorldbookResult.afterEmContext}` : '',
+                !hasActiveAuthorNote && combinedWorldbookResult.beforeAnContext ? `【作者注释前世界书】\n${combinedWorldbookResult.beforeAnContext}` : '',
+                !hasActiveAuthorNote && combinedWorldbookResult.afterAnContext ? `【作者注释后世界书】\n${combinedWorldbookResult.afterAnContext}` : '',
+              ].filter(Boolean).join('\n\n'),
+              char_description: [
+                isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? personaInjection.beforeCharContext : '',
+                effectivePromptCard.description || '',
+                effectivePromptCard.detailedDescription || '',
+                effectivePromptCard.hardwareEnchanted
+                  ? '【硬件安全边界】真实硬件动作仅通过工具调用或显式授权指令触发，切勿凭空伪造已执行的硬件操作。'
+                  : '',
+                isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? personaInjection.afterCharContext : '',
+              ].filter(Boolean).join('\n\n'),
               char_personality: effectivePromptCard.personality || '',
-              scenario: effectivePromptCard.scenario || '',
-              dialogue_examples: stripExamplesNow ? '' : (effectivePromptCard.mesExamples || ''),
+              scenario: [
+                authorNoteState.position === 'before_scenario' ? authorNoteContextForScenario : '',
+                effectivePromptCard.scenario || '',
+                authorNoteState.position === 'after_scenario' ? authorNoteContextForScenario : '',
+              ].filter(Boolean).join('\n\n'),
+              dialogue_examples: stripExamplesNow ? '' : budgetMesExampleBlocks(
+                effectivePromptCard.mesExamples || '',
+                pinExamplesNow ? 8_000 : 2_400,
+                undefined,
+                channelFormats.newExampleChatPrompt,
+              ),
               player_profile: isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? playerContext : '',
               memory: [
                 isTavernPromptSectionEnabled(currentGenerationConfig, 'memory')
@@ -12526,20 +12566,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       showFeatureNotice('没有可导出的存档');
       return;
     }
-    const payload = {
-      schema: 'yiciyuan_tavern_chat_library',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      card: { id: activeCard.id, name: activeCard.name },
-      archives: selectedArchives,
-      currentSession: includeCurrentSession ? messages : undefined,
-      branchLibrary: branchLibraryRef.current || undefined,
-    };
-    const json = JSON.stringify(payload, null, 2);
-    const safeName = activeCard.name.replace(/[\\/:*?"<>|]/g, '_') || 'tavern';
-    const fileName = `${safeName}-会话库-${Date.now()}.json`;
-    const label = selectedArchives.length === 1 && !includeCurrentSession ? '单个存档' : '完整会话库';
-    await handleTavernTextExport(fileName, json, `${activeCard.name} 会话库`, label);
+    const { buildChatLibraryExportPayload } = await import('./tavernChatTransferRuntime');
+    const out = buildChatLibraryExportPayload({
+      card: activeCard,
+      selectedArchives,
+      includeCurrentSession,
+      messages: messages as TavernStoredMessage[],
+      branchLibrary: branchLibraryRef.current,
+    });
+    await handleTavernTextExport(out.fileName, out.json, out.title, out.label);
   };
 
   const exportCurrentAsJsonl = async (sourceMessages = messages, label?: string) => {
@@ -12554,12 +12589,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const userName = store.getTavernModelConfig().userName || '旅人';
     const speakerNameMap: Record<string, string> = {};
     for (const c of groupParticipants) speakerNameMap[c.id] = c.nickname || c.name;
-    const { exportTavernChatAsStory } = await import('../../core/tavern/tavernJsonl');
-    const storyText = exportTavernChatAsStory(activeCard, userName, messages as TavernStoredMessage[], format, speakerNameMap);
-    const ext = format === 'markdown' ? 'md' : format === 'html' ? 'html' : 'txt';
-    const safeName = `${activeCard.name}-story`.replace(/[\\/:*?"<>|]/g, '_').slice(0, 50) || 'tavern-story';
-    const fileName = `${safeName}-${new Date().toISOString().slice(0, 10)}.${ext}`;
-    await handleTavernTextExport(fileName, storyText, `${activeCard.name} 故事剧本 (.${ext})`, `可读故事剧本 (.${ext})`);
+    const { buildChatStoryExportPayloadAsync } = await import('./tavernChatTransferRuntime');
+    const out = await buildChatStoryExportPayloadAsync({
+      activeCard,
+      userName,
+      messages: messages as TavernStoredMessage[],
+      format,
+      speakerNameMap,
+    });
+    await handleTavernTextExport(out.fileName, out.content, out.title, out.label);
   };
 
   /** 导出纯享小说（自动剥离状态栏、MVU、思考链与选项，支持全本或批量选中楼层） */
@@ -12664,7 +12702,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     try {
       const rawFileText = await file.text();
       if (!sameCard()) return;
-      // 优先支持 SillyTavern .jsonl / ChatGPT / Character.AI / OpenAI Messages 多平台通用导入
       const looksLikeNativeArchiveJson = (() => {
         try {
           const p = JSON.parse(rawFileText);
@@ -12678,31 +12715,24 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         return false;
       })();
       if (!looksLikeNativeArchiveJson) {
-        const { parseUniversalChatImport } = await import('../../core/tavern/tavernJsonl');
-        const universal = parseUniversalChatImport(rawFileText, file.name);
-        if (universal.messages.length > 0) {
-          const formatLabelMap: Record<typeof universal.detectedFormat, string> = {
-            sillytavern_jsonl: 'SillyTavern JSONL',
-            chatgpt_json: 'ChatGPT JSON',
-            character_ai_json: 'Character.AI JSON',
-            openai_messages_json: 'OpenAI/Claude Messages JSON',
-            unknown: '通用对话',
-          };
-          const formatLabel = formatLabelMap[universal.detectedFormat];
-          const title = `${formatLabel} 导入 · ${universal.headerMeta?.charName || activeCard.name} (${universal.messages.length}条)`;
+        const { parseImportedChatLibraryRuntimeAsync } = await import('./tavernChatTransferRuntime');
+        const parsedImport = await parseImportedChatLibraryRuntimeAsync(rawFileText, file.name, activeCard.name);
+        if (!sameCard()) return;
+        if (parsedImport.kind === 'universal') {
+          const { formatLabel, title, messages: importedMsgs, warnings } = parsedImport;
           const result = await store.importChatArchivesAsync(activeCard.id, [{
             id: `archive_import_${Date.now()}`,
             title,
             kind: 'save',
             createdAt: Date.now(),
-            messages: universal.messages,
+            messages: importedMsgs,
           }]);
           if (!sameCard()) return;
           await refreshArchives();
           if (!sameCard()) return;
           if (result.imported === 0) { showFeatureNotice('未导入存档：档案库可能已满或保存失败'); return; }
-          const warnNote = universal.warnings.length > 0 ? `\n注意：${universal.warnings.join('；')}` : '';
-          if (window.confirm(`已识别并导入 ${formatLabel} 对话（共 ${universal.messages.length} 条消息）到剧情档案库。${warnNote}\n\n是否立即加载这条对话并继续聊？`)) {
+          const warnNote = warnings.length > 0 ? `\n注意：${warnings.join('；')}` : '';
+          if (window.confirm(`已识别并导入 ${formatLabel} 对话（共 ${importedMsgs.length} 条消息）到剧情档案库。${warnNote}\n\n是否立即加载这条对话并继续聊？`)) {
             if (!sameSession() || requestControllerRef.current || isLoadingRef.current) {
               showFeatureNotice('已导入档案，请在档案库打开；当前聊天未替换');
               return;
@@ -12714,7 +12744,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             if (typeof abortAllAuxControllers === 'function') abortAllAuxControllers();
             const library = branchLibraryRef.current;
             const history = messagesRef.current;
-            if (!library || !await commitActiveConversation(startFreshBranchSession(library), universal.messages,
+            if (!library || !await commitActiveConversation(startFreshBranchSession(library), importedMsgs,
               () => sameSession() && branchLibraryRef.current === library && messagesRef.current === history && !requestControllerRef.current)) {
               showFeatureNotice('档案已导入，但会话未能落盘，未替换聊天');
               return;
@@ -12722,13 +12752,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
             setActiveArchiveId(null);
             setShowArchives(false);
-            showFeatureNotice(`已加载 ${universal.messages.length} 条 ${formatLabel} 对话记录`);
+            showFeatureNotice(`已加载 ${importedMsgs.length} 条 ${formatLabel} 对话记录`);
           } else {
-            showFeatureNotice(result.imported > 0 ? `已导入 ${universal.messages.length} 条 ${formatLabel} 对话至档案库` : '档案库可能已满');
+            showFeatureNotice(result.imported > 0 ? `已导入 ${importedMsgs.length} 条 ${formatLabel} 对话至档案库` : '档案库可能已满');
           }
           return;
         }
       }
+
       const parsed: unknown = JSON.parse(rawFileText);
       const raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
         ? parsed as Record<string, unknown>
@@ -12736,19 +12767,22 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       const candidates: unknown[] = Array.isArray(parsed)
         ? [...parsed]
         : Array.isArray(raw?.archives) ? [...raw.archives] : [];
-      const importedLibrary = raw && normalizeBranchLibrary(raw.branchLibrary);
-      if (Array.isArray(raw?.currentSession) && raw.currentSession.length > 0) {
-        const sanitizedCurrentSession = normalizeTavernMessages(raw.currentSession);
-        if (sanitizedCurrentSession.length > 0) {
-          candidates.unshift({
-            id: `archive_imported_${Date.now()}`,
-            title: `导入会话 · ${typeof (raw.card as Record<string, unknown> | undefined)?.name === 'string' ? (raw.card as Record<string, unknown>).name : activeCard.name}`,
-            kind: 'save',
-            createdAt: Date.now(),
-            messages: sanitizedCurrentSession,
-            ...(importedLibrary ? { branchMemory: archiveBranchSnapshot(importedLibrary, sanitizedCurrentSession as ChatMsg[]) } : {}),
-          });
-        }
+      const importedLibrary = raw ? normalizeBranchLibrary(raw.branchLibrary) : null;
+      const sanitizedCurrentSession = Array.isArray(raw?.currentSession) && raw.currentSession.length > 0
+        ? normalizeTavernMessages(raw.currentSession)
+        : [];
+      const importedCardName = typeof (raw?.card as Record<string, unknown> | undefined)?.name === 'string'
+        ? String((raw?.card as Record<string, unknown>).name)
+        : activeCard.name;
+      if (sanitizedCurrentSession.length > 0) {
+        candidates.unshift({
+          id: `archive_imported_${Date.now()}`,
+          title: `导入会话 · ${importedCardName}`,
+          kind: 'save',
+          createdAt: Date.now(),
+          messages: sanitizedCurrentSession,
+          ...(importedLibrary ? { branchMemory: archiveBranchSnapshot(importedLibrary, sanitizedCurrentSession as ChatMsg[]) } : {}),
+        });
       }
       if (candidates.length === 0) throw new Error('文件中没有可识别的酒馆会话');
       const result = await store.importChatArchivesAsync(sourceCardId, candidates);
@@ -12767,68 +12801,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   };
 
   const downloadSceneCard = async (url: string) => {
-    const safeName = activeCard.name.replace(/[\\/:*?"<>|]/g, '_') || 'tavern';
     try {
-      if (Capacitor.isNativePlatform()) {
-        let imageData = extractBase64Image(url);
-        if (!imageData) {
-          const response = await CapacitorHttp.get({
-            url,
-            responseType: 'arraybuffer',
-            connectTimeout: 30_000,
-            readTimeout: 30_000,
-          });
-          if (response.status < 200 || response.status >= 300 || typeof response.data !== 'string') {
-            throw new Error(`图片下载失败（HTTP ${response.status}）`);
-          }
-          imageData = {
-            base64: response.data.replace(/^data:image\/[^;]+;base64,/i, ''),
-            mimeType: readResponseMimeType(response.headers),
-          };
-        }
-        const fileName = `${safeName}-scene-${Date.now()}.${imageExtensionForMime(imageData.mimeType)}`;
-        const file = await Filesystem.writeFile({
-          path: fileName,
-          data: imageData.base64,
-          directory: Directory.Cache,
-        });
-        await Share.share({ title: '保存酒馆图片', text: '请选择保存到相册或文件', files: [file.uri] });
-        showFeatureNotice('已打开系统保存面板');
-        return;
-      }
-
-      const inlineImage = extractBase64Image(url);
-      let downloadUrl = url;
-      let revokeUrl = false;
-      let mimeType = inlineImage?.mimeType || 'image/jpeg';
-      if (!inlineImage && /^https:\/\//i.test(url)) {
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 15_000);
-        try {
-          const response = await fetch(url, {
-            credentials: 'omit',
-            referrerPolicy: 'no-referrer',
-            signal: controller.signal,
-          });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const blob = await response.blob();
-          mimeType = blob.type || mimeType;
-          downloadUrl = URL.createObjectURL(blob);
-          revokeUrl = true;
-        } catch {
-          // Cross-origin servers may block fetch; direct navigation remains the browser fallback.
-        } finally {
-          window.clearTimeout(timer);
-        }
-      }
-      const anchor = document.createElement('a');
-      anchor.href = downloadUrl;
-      anchor.download = `${safeName}-scene-${Date.now()}.${imageExtensionForMime(mimeType)}`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      if (revokeUrl) window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-      showFeatureNotice('图片下载已开始');
+      const { downloadTavernSceneCardAsync } = await import('./tavernChatTransferRuntime');
+      const notice = await downloadTavernSceneCardAsync(url, activeCard.name);
+      showFeatureNotice(notice);
     } catch (error) {
       showFeatureNotice(error instanceof Error ? error.message : '图片保存失败');
     }
@@ -13314,7 +13290,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                       title={`当前历史上下文预算占用：~${used.toLocaleString()} / ${cap.toLocaleString()} tokens (${pct}%)${contextCutoffInfo.droppedCount > 0 ? `，已超出截断 ${contextCutoffInfo.droppedCount} 条` : ''}。点击打开 Prompt Dry-Run 预演`}
                       className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[8px] font-black transition ${pillCls}`}
                     >
-                      {fmtK(used)}/{fmtK(cap)}·{pct}%{contextCutoffInfo.droppedCount > 0 ? ` ✂️-${contextCutoffInfo.droppedCount}` : ''}
+                      <span className="hidden sm:inline">{fmtK(used)}/{fmtK(cap)}·</span>
+                      {pct}%
+                      {contextCutoffInfo.droppedCount > 0 && (
+                        <>
+                          <span className="sm:hidden">✂️</span>
+                          <span className="hidden sm:inline"> ✂️-{contextCutoffInfo.droppedCount}</span>
+                        </>
+                      )}
                     </button>
                   );
                 })()
@@ -13410,6 +13393,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                       hasGuidedPrompt={Boolean(guidedPrompt)}
                       inputHistoryCount={inputHistoryEntries.length}
                       hasChatSysPromptOverride={Boolean(chatSysPromptOverride)}
+                      chatOverrideCount={activeChatOverrideCount}
                       showQrBar={showQrBar}
                       chapterCount={chapterToc.length}
                       summarizedHideableCount={summarizedHidePlan.eligibleIds.length}
@@ -13723,15 +13707,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  setMessages((current) => {
-                    const next = current.map((m) => (m.hiddenFromAi ? { ...m, hiddenFromAi: undefined } : m));
-                    messagesRef.current = next;
-                    void store.saveSessionAsync(activeCard.id, next);
-                    return next;
-                  });
-                  showFeatureNotice(`👁️ 已恢复全部 ${hiddenFloorCount} 条隐藏楼层对 AI 可见`);
-                }}
+                onClick={() => void handleRestoreHiddenFloors()}
                 className="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-[9.5px] font-black text-slate-700 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-700 transition"
               >
                 恢复全部可见
@@ -13961,12 +13937,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 {activeCard.firstMessage?.trim() && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
+                      const owner = captureHistoryWrite();
+                      if (!owner) return;
                       const greeting = buildInitialGreetingMessage(activeCard, store.getTavernModelConfig().userName || '旅人', isGroupScene);
                       const next = [greeting];
-                      messagesRef.current = next;
-                      setMessages(next);
-                      void store.saveSessionAsync(activeCard.id, next);
+                      if (!await commitActiveConversation(owner.library, next, owner.stillCurrent)) {
+                        if (owner.stillCurrent()) showFeatureNotice('开场白未能落盘，请稍后重试');
+                        return;
+                      }
+                      try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
                       showFeatureNotice('📜 已插入角色默认开场白');
                     }}
                     className="rounded-xl border border-pink-200 bg-pink-50 px-3 py-1.5 text-[10.5px] font-black text-pink-700 hover:bg-pink-100 active:scale-95"
@@ -14844,6 +14824,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                   showFeatureNotice(saved ? `📝 已保存本会话系统指令（${saved.mode === 'replace' ? '覆写' : '追加'}）` : '已清除本会话系统指令覆盖');
                 }}
                 onCloseChatSysPromptBar={() => setShowChatSysPromptBar(false)}
+                chatFieldOverrides={activeChatFieldOverrides}
+                chatExampleOverride={activeChatExampleOverride}
+                onSaveChatFieldOverride={(field, value) => {
+                  const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+                  const saved = saveChatFieldOverride(activeCard.id, sessId, field, value);
+                  setChatOverridesVersion((v) => v + 1);
+                  const fieldLabel = field === 'personality' ? '性格' : field === 'scenario' ? '场景' : '旁白名';
+                  showFeatureNotice(value?.trim() && saved ? `📝 已保存本会话${fieldLabel}覆写` : `已恢复本会话默认${fieldLabel}`);
+                }}
+                onSaveChatExampleOverride={(override) => {
+                  const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+                  const saved = saveChatExampleOverride(activeCard.id, sessId, override);
+                  setChatOverridesVersion((v) => v + 1);
+                  showFeatureNotice(saved ? `📝 已保存本会话对话范例覆写（${saved.mode === 'disable' ? '禁用' : saved.mode === 'replace' ? '替换' : '追加'}）` : '已恢复本会话默认对话范例');
+                }}
                 showPersonaSwitcherBar={showPersonaSwitcherBar}
                 playerPresets={(void personaSwitcherVersion, store.getPlayerProfile().presets)}
                 activeCardId={activeCard.id}

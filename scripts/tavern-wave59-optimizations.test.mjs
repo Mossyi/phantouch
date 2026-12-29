@@ -370,7 +370,7 @@ test('Wave 59 #5/#6/#7: Distinct swipe trigger, explicit cache_control + caching
   // Export round-trip preserves verbosity and cache_breakpoint
   const exportedJson = JSON.parse(jb.exportPresetAsSillyTavernJson(imported));
   assert.equal(exportedJson.verbosity, 'low');
-  assert.equal(exportedJson.prompts.find((p) => p.identifier === 'st_main')?.cache_breakpoint, true);
+  assert.equal(exportedJson.prompts.find((p) => p.identifier === 'main')?.cache_breakpoint, true);
 });
 
 // ============================================================================

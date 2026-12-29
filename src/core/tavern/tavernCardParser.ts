@@ -1349,6 +1349,13 @@ export class TavernCardParser {
         `你好，我是 ${name}。`,
         16_000,
       );
+      const alternateGreetings = Array.isArray(scenarioJson?.firstMessages)
+        ? scenarioJson.firstMessages
+            .slice(1)
+            .map((m: any) => this.cleanText(m?.text, '', 16_000))
+            .filter(Boolean)
+            .slice(0, 30)
+        : [];
       const exampleDialogue = this.cleanText(
         Array.isArray(scenarioJson?.exampleMessages)
           ? scenarioJson.exampleMessages.map((m: any) => `${m?.role === 'user' ? '{{user}}' : '{{char}}'}: ${m?.text || ''}`).join('\n')
@@ -1356,9 +1363,11 @@ export class TavernCardParser {
         '',
         32_000,
       );
-      const loreItems = Array.isArray(charJson.loreItems)
-        ? charJson.loreItems
-        : (Array.isArray(scenarioJson?.loreItems) ? scenarioJson.loreItems : []);
+      const charLore = Array.isArray(charJson.loreItems) ? charJson.loreItems : [];
+      const scenarioLore = Array.isArray(scenarioJson?.loreItems) ? scenarioJson.loreItems : [];
+      const loreItems = charLore.length > 0 && scenarioLore.length > 0
+        ? [...charLore, ...scenarioLore]
+        : (charLore.length > 0 ? charLore : scenarioLore);
       const worldBookEntries = loreItems
         .filter((it: any) => it && typeof it === 'object' && (it.value || it.content))
         .slice(0, 200)
@@ -1396,6 +1405,7 @@ export class TavernCardParser {
           personality: '',
           scenario: scenarioText,
           first_mes: firstMes,
+          alternate_greetings: alternateGreetings,
           mes_example: exampleDialogue,
           creator: this.cleanText(manifest?.author?.name || charJson.author, 'Backyard AI', 100),
           creator_notes: this.cleanText(manifest?.description || '', '', 8_000),
@@ -1884,15 +1894,25 @@ export class TavernCardParser {
         } catch {}
       }
 
-      // 若目录中没有 JSON 角色卡，尝试解析内嵌 PNG 角色卡
+      // 若目录中没有 JSON 角色卡，尝试解析内嵌 PNG / WebP 角色卡
       const dirsWithJsonCard = new Set(parsedCardEntries.map((item) => item.dir));
       for (const [entryPath, bytes] of validEntryList) {
         if (parsedCardEntries.length >= 50) break;
-        if (!entryPath.toLowerCase().endsWith('.png') || bytes.byteLength === 0) continue;
+        const lowerPath = entryPath.toLowerCase();
+        const isPng = lowerPath.endsWith('.png');
+        const isWebp = lowerPath.endsWith('.webp');
+        if ((!isPng && !isWebp) || bytes.byteLength === 0) continue;
         const dir = dirOf(entryPath);
         if (dirsWithJsonCard.has(dir) && parsedCardEntries.length > 0) continue;
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
+        if (isWebp) {
+          const parsedWebp = await this.parseWebpCardFromBuffer(copy.buffer, entryPath.split('/').pop() || 'card.webp');
+          if (parsedWebp) {
+            parsedCardEntries.push({ card: parsedWebp, dir, fromJson: false });
+          }
+          continue;
+        }
         const embeddedJson = await this.readEmbeddedCharacterJsonAsync(copy.buffer);
         if (embeddedJson) {
           const parsed = this.parseJsonCard(embeddedJson);

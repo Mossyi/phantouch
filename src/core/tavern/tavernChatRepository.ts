@@ -230,9 +230,20 @@ const writeSessionRecord = async (record: TavernSessionRecord): Promise<boolean>
   if (!database) return false;
   return new Promise((resolve) => {
     try {
+      let rejectedStale = false;
       const transaction = database.transaction(TAVERN_SESSION_STORE, 'readwrite');
-      transaction.objectStore(TAVERN_SESSION_STORE).put(record);
-      transaction.oncomplete = () => resolve(true);
+      const store = transaction.objectStore(TAVERN_SESSION_STORE);
+      // Wave 72 (ST 1.20.2 #6573): 事务内检查单调 updatedAt，拒绝晚到的旧快照覆写 IDB 中已落盘的新对话
+      const getReq = store.get(record.cardId);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as Partial<TavernSessionRecord> | undefined;
+        if (existing && Number.isFinite(Number(existing.updatedAt)) && Number(existing.updatedAt) > record.updatedAt) {
+          rejectedStale = true;
+          return;
+        }
+        store.put(record);
+      };
+      transaction.oncomplete = () => resolve(!rejectedStale);
       transaction.onerror = () => resolve(false);
       transaction.onabort = () => resolve(false);
     } catch {
@@ -275,10 +286,11 @@ export const saveTavernSessionRecord = (
   cardId: string,
   messages: unknown[],
   precomputedByteSize?: number,
+  requestedAt = Date.now(),
 ): Promise<boolean> => enqueueSessionWrite(cardId, () => writeSessionRecord({
   cardId,
   messages,
-  updatedAt: Date.now(),
+  updatedAt: Number.isFinite(requestedAt) ? requestedAt : Date.now(),
   version: 1,
   byteSize: typeof precomputedByteSize === 'number' && Number.isFinite(precomputedByteSize) && precomputedByteSize >= 0
     ? Math.round(precomputedByteSize)
@@ -321,9 +333,20 @@ const writeArchiveRecord = async (record: TavernArchiveRecord): Promise<boolean>
   if (!database) return false;
   return new Promise((resolve) => {
     try {
+      let rejectedStale = false;
       const transaction = database.transaction(TAVERN_ARCHIVE_STORE, 'readwrite');
-      transaction.objectStore(TAVERN_ARCHIVE_STORE).put(record);
-      transaction.oncomplete = () => resolve(true);
+      const store = transaction.objectStore(TAVERN_ARCHIVE_STORE);
+      // Wave 72 (ST 1.20.2 #6573): 存档库同步执行单调 updatedAt 守卫，避免延迟写回覆写较新存档
+      const getReq = store.get(record.cardId);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as Partial<TavernArchiveRecord> | undefined;
+        if (existing && Number.isFinite(Number(existing.updatedAt)) && Number(existing.updatedAt) > record.updatedAt) {
+          rejectedStale = true;
+          return;
+        }
+        store.put(record);
+      };
+      transaction.oncomplete = () => resolve(!rejectedStale);
       transaction.onerror = () => resolve(false);
       transaction.onabort = () => resolve(false);
     } catch {
@@ -365,10 +388,11 @@ export const loadTavernArchiveRecord = async (cardId: string): Promise<TavernArc
 export const saveTavernArchiveRecord = (
   cardId: string,
   archives: unknown[],
+  requestedAt = Date.now(),
 ): Promise<boolean> => enqueueArchiveWrite(cardId, () => writeArchiveRecord({
   cardId,
   archives,
-  updatedAt: Date.now(),
+  updatedAt: Number.isFinite(requestedAt) ? requestedAt : Date.now(),
   version: 1,
   byteSize: estimateSerializedBytes(archives),
 }));

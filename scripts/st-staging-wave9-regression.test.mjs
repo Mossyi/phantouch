@@ -129,7 +129,8 @@ test('Wave 9 #5: UI wiring check (Swipe Picker branch & diff, ApiTab Caption & A
   assert.match(modalsSrc, /onBranchFromSwipe/);
   assert.match(modalsSrc, /差异对比/);
 
-  const apiSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8');
+  const apiSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernApiImageSection.tsx'), 'utf8');
   assert.match(apiSrc, /图片识图描述模板（ST Caption）/);
   assert.match(apiSrc, /减弱动效 \(A11y\)/);
   assert.match(apiSrc, /高对比度阅读/);

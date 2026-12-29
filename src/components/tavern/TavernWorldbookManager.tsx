@@ -74,6 +74,7 @@ import {
   transferWorldbookEntryAcrossBooks,
 } from '../../core/tavern/tavernWorldbooks';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
+import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
 import { loadTavernJailbreakConfig, saveTavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
@@ -103,7 +104,7 @@ export const TavernWorldbookManager: React.FC = () => {
   const [entryQuery, setEntryQuery] = useState('');
   const [wiVectorEnabled, setWiVectorEnabled] = useState<boolean>(() => loadTavernVectorConfig().worldInfoEnabled === true);
   const [wiVectorForAll, setWiVectorForAll] = useState<boolean>(() => loadTavernVectorConfig().worldInfoForAll === true);
-  const [entryFilter, setEntryFilter] = useState<'all' | 'enabled' | 'disabled' | 'constant' | 'keyword' | 'orphan'>('all');
+  const [entryFilter, setEntryFilter] = useState<'all' | 'enabled' | 'disabled' | 'constant' | 'keyword' | 'vectorized' | 'orphan'>('all');
   const [entryGroupFilter, setEntryGroupFilter] = useState<string>('');
   const [entrySort, setEntrySort] = useState<'order' | 'priority' | 'priority_asc' | 'name' | 'tokens_desc' | 'trigger'>('order');
   const [pendingImport, setPendingImport] = useState<{
@@ -637,6 +638,10 @@ export const TavernWorldbookManager: React.FC = () => {
     () => (selected ? selected.entries.filter((e) => !e.constant && (!e.keywords || e.keywords.every((k) => !k.trim()))).length : 0),
     [selected],
   );
+  const vectorizedEntryCount = useMemo(
+    () => (selected ? selected.entries.filter((e) => e.vectorized === true).length : 0),
+    [selected],
+  );
   useEffect(() => {
     if (entryGroupFilter && !entryInclusionGroups.some((g) => g.name === entryGroupFilter)) {
       setEntryGroupFilter('');
@@ -649,7 +654,8 @@ export const TavernWorldbookManager: React.FC = () => {
           if (entryFilter === 'enabled' && !entry.enabled) return false;
           if (entryFilter === 'disabled' && entry.enabled) return false;
           if (entryFilter === 'constant' && !entry.constant) return false;
-          if (entryFilter === 'keyword' && entry.constant) return false;
+          if (entryFilter === 'keyword' && (entry.constant || entry.vectorized)) return false;
+          if (entryFilter === 'vectorized' && !entry.vectorized) return false;
           if (entryFilter === 'orphan' && (entry.constant || (entry.keywords && entry.keywords.some((k) => k.trim().length > 0)))) return false;
           if (entryGroupFilter && (entry.group || '').trim() !== entryGroupFilter) return false;
           if (selectedFolder && getWorldbookEntryFolderName(entry) !== selectedFolder) return false;
@@ -1514,6 +1520,7 @@ export const TavernWorldbookManager: React.FC = () => {
                       ['disabled', '已停用'],
                       ['constant', '蓝灯常驻'],
                       ['keyword', '绿灯触发'],
+                      ['vectorized', `🟣 向量${vectorizedEntryCount > 0 ? ` (${vectorizedEntryCount})` : ''}`],
                       ['orphan', `⚠️ 无关键词孤立条${orphanEntryCount > 0 ? ` (${orphanEntryCount})` : ''}`],
                     ] as const).map(([key, label]) => (
                       <button
@@ -1522,10 +1529,16 @@ export const TavernWorldbookManager: React.FC = () => {
                         onClick={() => setEntryFilter(key)}
                         className={`rounded-lg px-2 py-0.5 text-[9px] font-bold transition ${
                           entryFilter === key
-                            ? key === 'orphan' ? 'bg-amber-500 text-white' : 'bg-pink-500 text-white'
+                            ? key === 'orphan'
+                              ? 'bg-amber-500 text-white'
+                              : key === 'vectorized'
+                                ? 'bg-purple-600 text-white'
+                                : 'bg-pink-500 text-white'
                             : key === 'orphan' && orphanEntryCount > 0
                               ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                              : 'bg-pink-50/70 text-slate-600 hover:bg-pink-100/70'
+                              : key === 'vectorized' && vectorizedEntryCount > 0
+                                ? 'bg-purple-50 text-purple-700 hover:bg-purple-100'
+                                : 'bg-pink-50/70 text-slate-600 hover:bg-pink-100/70'
                         }`}
                       >
                         {label}
@@ -1970,6 +1983,35 @@ export const TavernWorldbookManager: React.FC = () => {
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-wb-activation-cycle="true"
+                        onClick={() => {
+                          const nextPatch = entry.constant
+                            ? { constant: false, vectorized: true }
+                            : entry.vectorized
+                              ? { constant: false, vectorized: false }
+                              : { constant: true, vectorized: false };
+                          const modeLabel = nextPatch.constant ? '🔵 蓝灯常驻' : nextPatch.vectorized ? '🟣 紫灯向量' : '🟢 绿灯关键词';
+                          updateSelected(
+                            {
+                              entries: selected.entries.map((item) => (item.id === entry.id ? { ...item, ...nextPatch } : item)),
+                            },
+                            `已切换「${entry.name || entry.keywords[0] || '词条'}」触发模式为 ${modeLabel}`,
+                          );
+                        }}
+                        title="点击一键循环切换触发灯：🟢 关键词 → 🔵 蓝灯常驻 → 🟣 紫灯向量"
+                        aria-label={`切换 ${entry.name || entry.keywords[0] || '词条'} 触发模式`}
+                        className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold leading-none transition active:scale-95 ${
+                          entry.constant
+                            ? 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
+                            : entry.vectorized
+                              ? 'border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {entry.constant ? '🔵' : entry.vectorized ? '🟣' : '🟢'}
+                      </button>
                       <h5 className="truncate text-[11px] font-black text-slate-800">{entry.name || entry.keywords[0] || '常驻设定'}</h5>
                       {entry.constant && (
                         <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[8px] font-bold text-sky-700 border border-sky-200">蓝灯常驻</span>
@@ -2005,6 +2047,13 @@ export const TavernWorldbookManager: React.FC = () => {
                         <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-700 border border-amber-200">{entry.probability}%</span>
                       )}
                       <span className="rounded bg-pink-50 px-1.5 py-0.5 text-[8px] font-bold text-pink-600">优先级 {entry.priority}</span>
+                      <span
+                        data-wb-entry-tokens="true"
+                        className="rounded border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 font-mono text-[8px] font-bold text-slate-500"
+                        title={`约 ${estimateTavernTokenCount(entry.content || '')} tokens（${(entry.content || '').length} 字）`}
+                      >
+                        ~{estimateTavernTokenCount(entry.content || '')} tok
+                      </span>
                     </div>
                     <div className="mt-1.5 flex flex-wrap gap-1">
                       {entry.keywords.map((keyword) => (

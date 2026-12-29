@@ -36,14 +36,10 @@ import {
   recordCardRevision,
 } from '../../core/tavern/tavernCardRevisions';
 import {
-  clearTavernCardTrash,
   loadTavernCardTrash,
   moveCardToTavernTrashAsync,
-  restoreCardFromTavernTrash,
-  removeCardFromTavernTrash,
   type TavernTrashedCardEntry,
 } from '../../core/tavern/tavernCardTrash';
-import { getCardImagePrompt } from '../../core/tavern/tavernImageModes';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import {
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
@@ -79,8 +75,7 @@ import {
   type TavernCardCustomExpressionsMap,
 } from '../../core/tavern/tavernEmotions';
 import { createStoredWallpaper, createStoredSprite } from '../../core/tavern/tavernImageStorage';
-import { LLMClient } from '../../core/ai/llmClient';
-import { buildTavernAuxiliaryLlmGenerationOptions, loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
+import { loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
 import { getTavernTtsVoiceOptions } from '../../core/tavern/tavernVoice';
 import { buildPersonaPresetFromCard } from '../../core/tavern/tavernPlayerPresets';
 import { exportTextFile } from '../../core/ui/exportFile';
@@ -330,87 +325,49 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const handleBatchGenerateMissingExpressions = async () => {
     if (!editingCard || exprPackProgress?.running) return;
-    const {
-      buildExpressionSpritePrompt,
-      getMissingExpressionEmotions,
-      TAVERN_EXPRESSION_PACK_SPECS,
-    } = await import('../../core/tavern/tavernExpressionPackGen');
-    const missing = getMissingExpressionEmotions(editingCard);
-    if (missing.length === 0) {
-      showNotice('8 个标准表情差分槽已全部填满，无需补全');
-      return;
-    }
-    const imageConfig = store.getTavernImageModelConfig();
-    const useCustomImageApi = imageConfig.provider === 'custom';
-    const useVolcenginePlanImageApi = imageConfig.provider === 'volcengine_plan';
-    const useLocalSdImageApi = imageConfig.provider === 'local_sd';
-    const useDedicatedImageApi = useCustomImageApi || imageConfig.provider === 'siliconflow' || useLocalSdImageApi;
-    const cardPrompt = getCardImagePrompt(editingCard.id);
     const controller = new AbortController();
     exprPackAbortRef.current = controller;
     setVisualUploadError('');
     let generatedCount = 0;
+    let totalMissing = 0;
 
     try {
-      for (let idx = 0; idx < missing.length; idx += 1) {
-        if (controller.signal.aborted) break;
-        const emotion = missing[idx];
-        const spec = TAVERN_EXPRESSION_PACK_SPECS.find((s) => s.emotion === emotion);
-        setExprPackProgress({
-          running: true,
-          current: idx + 1,
-          total: missing.length,
-          label: `${spec?.emoji || '🎨'} ${spec?.label || emotion}`,
-        });
-        const prompt = buildExpressionSpritePrompt(editingCard, emotion, cardPrompt.positive);
-        const mergedNegative = [imageConfig.negativePrompt, cardPrompt.negative]
-          .filter((s) => Boolean(s && s.trim()))
-          .join(', ') || undefined;
-        const { generateTavernAiImage, resolveTavernImageApiKey } = await import('../../core/tavern/tavernImageGenerator');
-        const rawUrl = await generateTavernAiImage({
-          baseUrl: useDedicatedImageApi || useVolcenginePlanImageApi ? imageConfig.baseUrl : llmConfig.baseUrl,
-          apiKey: resolveTavernImageApiKey(imageConfig.provider, imageConfig.apiKey, llmConfig.baseUrl, llmConfig.apiKey),
-          model: imageConfig.model,
-          imageSize: imageConfig.imageSize,
-          numInferenceSteps: imageConfig.numInferenceSteps,
-          seed: imageConfig.seed,
-          negativePrompt: mergedNegative,
-          localSdBackend: imageConfig.localSdBackend,
-          sdSampler: imageConfig.sdSampler,
-          sdScheduler: imageConfig.sdScheduler,
-          sdCfgScale: imageConfig.sdCfgScale,
-          sdWidth: imageConfig.sdWidth,
-          sdHeight: imageConfig.sdHeight,
-          ...(useVolcenginePlanImageApi
-            ? { provider: 'volcengine_plan' as const }
-            : useLocalSdImageApi ? { provider: 'local_sd' as const } : {}),
-          sourceImage: editingCard.avatar.startsWith('data:image/') || editingCard.avatar.startsWith('https://')
-            ? editingCard.avatar
-            : undefined,
-          prompt,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) break;
-        setEditingCard((prev) => prev
-          ? {
-              ...prev,
-              expressions: {
-                ...(prev.expressions || {}),
-                [emotion]: rawUrl,
-              },
-            }
-          : prev);
-        generatedCount += 1;
+      const { runBatchGenerateMissingExpressionsRuntime } = await import('./tavernCardsAiWriterRuntime');
+      const result = await runBatchGenerateMissingExpressionsRuntime({
+        card: editingCard,
+        imageConfig: store.getTavernImageModelConfig(),
+        llmConfig,
+        signal: controller.signal,
+        onProgress: (p) => {
+          totalMissing = p.total;
+          setExprPackProgress(p);
+        },
+        onSpriteGenerated: (emotion, rawUrl) => {
+          generatedCount += 1;
+          setEditingCard((prev) => prev
+            ? {
+                ...prev,
+                expressions: {
+                  ...(prev.expressions || {}),
+                  [emotion]: rawUrl,
+                },
+              }
+            : prev);
+        },
+      });
+      if (result.missingCount === 0) {
+        showNotice('8 个标准表情差分槽已全部填满，无需补全');
+        return;
       }
       if (controller.signal.aborted) {
-        showNotice(`已停止批量生成，本次共补全 ${generatedCount} 张表情差分（记得点击保存角色卡）`);
+        showNotice(`已停止批量生成，本次共补全 ${result.generatedCount} 张表情差分（记得点击保存角色卡）`);
       } else {
-        showNotice(`🎉 已批量补全 ${generatedCount}/${missing.length} 张表情差分立绘（记得点击保存角色卡）`);
+        showNotice(`🎉 已批量补全 ${result.generatedCount}/${result.missingCount} 张表情差分立绘（记得点击保存角色卡）`);
       }
     } catch (err) {
       if (!controller.signal.aborted) {
         const msg = err instanceof Error ? err.message : '批量表情生图失败';
-        setVisualUploadError(`生成中断（已完成 ${generatedCount}/${missing.length}）：${msg}`);
+        setVisualUploadError(`生成中断（已完成 ${generatedCount}/${totalMissing || '?'}）：${msg}`);
       }
     } finally {
       if (exprPackAbortRef.current === controller) exprPackAbortRef.current = null;
@@ -501,6 +458,9 @@ export const TavernCardsTab: React.FC<Props> = ({
         card.name.toLowerCase().includes(q)
         || card.tag.toLowerCase().includes(q)
         || card.description.toLowerCase().includes(q)
+        || (card.scenario || '').toLowerCase().includes(q)
+        || (card.personality || '').toLowerCase().includes(q)
+        || (card.creatorNotes || '').toLowerCase().includes(q)
         || (card.creator || '').toLowerCase().includes(q)
         || (card.tags || []).some((t) => t.toLowerCase().includes(q))
       );
@@ -799,74 +759,19 @@ export const TavernCardsTab: React.FC<Props> = ({
   const handleGenerateCard = async (briefOverride?: string) => {
     if (isGenerating) return;
     setWriterError(null);
-    let requestText = '';
-    const {
-      buildTavernCardWriterRequest,
-      parseAIGeneratedTavernCard,
-      TAVERN_CARD_WRITER_SYSTEM_PROMPT,
-    } = await import('../../core/tavern/tavernCardWriter');
-    try {
-      requestText = buildTavernCardWriterRequest(briefOverride ?? aiBrief);
-    } catch (error) {
-      setWriterError(error instanceof Error ? error.message : '角色需求无效');
-      return;
-    }
-
     const controller = new AbortController();
     writerRequestRef.current?.abort();
     writerRequestRef.current = controller;
     setIsGenerating(true);
     try {
-      const tavernConfig = store.getTavernModelConfig();
-      let reply = '';
-      if (tavernConfig.provider === 'dzmm') {
-        const { DZMMApiClient } = await import('../../core/tavern/dzmmApiClient');
-        const writerCard: TavernCharacterCard = {
-          id: 'ai_card_writer',
-          name: 'AI 角色卡工坊',
-          avatar: '🪄',
-          tag: '角色设计',
-          description: '专业 SillyTavern Character Card V2 角色设计师。',
-          personality: '严谨、富有想象力、严格遵循 JSON 输出格式。',
-          scenario: '正在根据用户需求设计新角色。',
-          firstMessage: '请描述你想创建的角色。',
-          hardwareEnchanted: false,
-          creator: '役次元',
-          source: 'preset',
-        };
-        reply = await DZMMApiClient.chatWithCard({
-          apiToken: tavernConfig.apiKey,
-          model: tavernConfig.model,
-          userName: tavernConfig.userName,
-          card: writerCard,
-          messages: [{ role: 'user', content: requestText }],
-          systemPrompt: TAVERN_CARD_WRITER_SYSTEM_PROMPT,
-          signal: controller.signal,
-        });
-      } else {
-        const useCustomModel = tavernConfig.provider === 'custom';
-        const client = new LLMClient({
-          ...llmConfig,
-          apiKey: useCustomModel ? tavernConfig.apiKey : llmConfig.apiKey,
-          baseUrl: useCustomModel ? tavernConfig.baseUrl : llmConfig.baseUrl,
-          model: useCustomModel ? tavernConfig.model : llmConfig.model,
-          selectedPersonaId: 'custom',
-        }, {
-          hardwareToolsEnabled: false,
-          generation: buildTavernAuxiliaryLlmGenerationOptions(tavernConfig),
-        });
-        const result = await client.sendMessage([{
-          id: `card_writer_${Date.now()}`,
-          role: 'user',
-          content: requestText,
-          timestamp: Date.now(),
-        }], [], TAVERN_CARD_WRITER_SYSTEM_PROMPT, controller.signal);
-        reply = result.reply;
-      }
-
-      if (controller.signal.aborted) return;
-      const card = parseAIGeneratedTavernCard(reply);
-      if (!card) throw new Error('AI 返回的角色卡字段不完整，请重试或补充更具体的需求');
+      const { runGenerateTavernCardRuntime } = await import('./tavernCardsAiWriterRuntime');
+      const card = await runGenerateTavernCardRuntime({
+        brief: briefOverride ?? aiBrief,
+        tavernConfig: store.getTavernModelConfig(),
+        llmConfig,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || !card) return;
       setGeneratedCard(card);
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -1199,84 +1104,6 @@ export const TavernCardsTab: React.FC<Props> = ({
   useOverlayBack(() => setShowGlobalSearchModal(false), showGlobalSearchModal);
   useOverlayBack(() => setPendingDuplicateImport(null), Boolean(pendingDuplicateImport));
 
-  const buildCharacterSummary = (card: TavernCharacterCard): string => {
-    const parts: string[] = [];
-    if (card.name.trim()) parts.push(`【角色名称】：${card.name.trim()}`);
-    if (card.tag.trim()) parts.push(`【分类标签】：${card.tag.trim()}`);
-    const intro = (card.introduction || card.description || '').trim();
-    if (intro) parts.push(`【角色简介】：${intro}`);
-    if (card.personality.trim()) parts.push(`【性格人设】：${card.personality.trim()}`);
-    if (card.scenario.trim()) parts.push(`【初始场景】：${card.scenario.trim()}`);
-    if (card.detailedDescription?.trim()) parts.push(`【详细设定】：${card.detailedDescription.trim()}`);
-    if (card.firstMessage.trim()) parts.push(`【首条开场白】：${card.firstMessage.trim()}`);
-    return parts.length > 0 ? `当前已有的人设背景信息如下：\n${parts.join('\n')}` : '（目前尚未填写其他设定，请自由发挥一位富有二次元魅力的人设）';
-  };
-
-  const executeAiCompletion = async (promptText: string, systemPromptText: string, signal?: AbortSignal): Promise<string> => {
-    const tavernConfig = store.getTavernModelConfig();
-    if (tavernConfig.provider === 'dzmm') {
-      const writerCard: TavernCharacterCard = {
-        id: 'ai_field_writer',
-        name: 'AI 设定助手',
-        avatar: '🪄',
-        tag: '设定辅助',
-        description: '专业 SillyTavern 角色人设精修助手。',
-        personality: '文笔精炼生动，严格遵循输出要求。',
-        scenario: '协助构思人设细节。',
-        firstMessage: '准备就绪。',
-        hardwareEnchanted: false,
-        creator: '役次元',
-        source: 'preset',
-      };
-      const { DZMMApiClient } = await import('../../core/tavern/dzmmApiClient');
-      return await DZMMApiClient.chatWithCard({
-        apiToken: tavernConfig.apiKey,
-        model: tavernConfig.model,
-        userName: tavernConfig.userName,
-        card: writerCard,
-        messages: [{ role: 'user', content: promptText }],
-        systemPrompt: systemPromptText,
-        signal,
-      });
-    } else {
-      const useCustomModel = tavernConfig.provider === 'custom';
-      const client = new LLMClient({
-        ...llmConfig,
-        apiKey: useCustomModel ? tavernConfig.apiKey : llmConfig.apiKey,
-        baseUrl: useCustomModel ? tavernConfig.baseUrl : llmConfig.baseUrl,
-        model: useCustomModel ? tavernConfig.model : llmConfig.model,
-        selectedPersonaId: 'custom',
-      }, {
-        hardwareToolsEnabled: false,
-        generation: buildTavernAuxiliaryLlmGenerationOptions(tavernConfig),
-      });
-      const result = await client.sendMessage([{
-        id: `field_writer_${Date.now()}`,
-        role: 'user',
-        content: promptText,
-        timestamp: Date.now(),
-      }], [], systemPromptText, signal);
-      return result.reply;
-    }
-  };
-
-  const getFieldDisplayName = (key: string): string => {
-    const map: Record<string, string> = {
-      name: '角色名',
-      tag: '标签',
-      description: '角色介绍',
-      personality: '性格特点',
-      scenario: '初始场景',
-      firstMessage: '首条开场白',
-      mesExamples: '对话范例',
-      systemPromptAddon: '系统补充指令',
-      detailedDescription: '详细描述',
-      suggestedReplies: '建议回复',
-      lorebook: '世界书条目',
-    };
-    return map[key] || key;
-  };
-
   const handleGenerateSingleField = async (fieldKey: 'name' | 'tag' | 'description' | 'personality' | 'scenario' | 'firstMessage' | 'mesExamples' | 'systemPromptAddon' | 'detailedDescription' | 'suggestedReplies' | 'lorebook') => {
     if (!editingCard || generatingFieldKey) return;
     const controller = new AbortController();
@@ -1285,50 +1112,15 @@ export const TavernCardsTab: React.FC<Props> = ({
     setGeneratingFieldKey(fieldKey);
 
     try {
-      const summary = buildCharacterSummary(editingCard);
-      let prompt = '';
-      const systemPrompt = '你是一位专业的二次元角色设定与剧情编剧大师，熟悉 SillyTavern 角色卡设定。请直接输出最终内容，严禁带有多余的问候、前言、解释或 Markdown 代码块标记（如 ```）。';
-
-      switch (fieldKey) {
-        case 'name':
-          prompt = `${summary}\n\n请为该角色起一个富有魅力、契合人设的精美名字（可包含中文译名或中英文名）。${editingCard.name.trim() ? `用户当前草稿名字为【${editingCard.name}】，可在此基础上美化润色。` : ''}\n只输出名字本身，不要任何引号、括号或多余说明。`;
-          break;
-        case 'tag':
-          prompt = `${summary}\n\n请为该角色总结构思 2 到 4 个最核心的标签属性，使用英文正斜杠 / 分隔（例如：傲娇/机娘/青梅竹马）。只输出标签文本，不要多余说明。`;
-          break;
-        case 'description':
-          prompt = `${summary}\n\n${editingCard.description.trim() ? `用户已有草稿：【${editingCard.description}】\n请在此基础上润色丰富` : '请为该角色编写'}一段引人入胜的角色卡简介（展示给用户，约100~200字），概括其身份定位、外貌特征与核心魅力。直接输出简介正文。`;
-          break;
-        case 'personality':
-          prompt = `${summary}\n\n${editingCard.personality.trim() ? `用户已有草稿：【${editingCard.personality}】\n请在此基础上润色丰富` : '请为该角色详细设定'}性格特征、心理机制、待人处事方式与说话习惯风格（如傲娇、毒舌、粘人、理性等）。直接输出性格描写文本。`;
-          break;
-        case 'scenario':
-          prompt = `${summary}\n\n${editingCard.scenario.trim() ? `用户已有草稿：【${editingCard.scenario}】\n请在此基础上润色丰富` : '请为该角色设计'}初次相遇或故事开端时的初始场景与背景设定（包括环境氛围、双方所处情境、事件契机）。直接输出场景文本。`;
-          break;
-        case 'firstMessage':
-          prompt = `${summary}\n\n请为该角色创作极富代入感的首条开场白！动作和神态心理描写用星号包裹（如 *轻咬嘴唇，微微移开视线*），角色台词用中文双引号包裹。开场需要生动引出互动并给用户留下回复空间。直接输出开场白正文，不要加前缀。`;
-          break;
-        case 'mesExamples':
-          prompt = `${summary}\n\n请为该角色编写一段代表性的对话范例，展示其性格与说话方式。严格按照 SillyTavern 标准范例格式：\n<START>\n{{user}}: （玩家的互动或发言）\n{{char}}: （角色的回应，包含动作描写与台词）\n直接输出范例文本，不要额外解释。`;
-          break;
-        case 'systemPromptAddon':
-          prompt = `${summary}\n\n请为该角色编写系统补充指令（System Prompt Addon），规范 AI 在扮演该角色时的说话口吻、行为底线、特定称呼习惯与沉浸式要求。直接输出指令条目。`;
-          break;
-        case 'detailedDescription':
-          prompt = `${summary}\n\n${editingCard.detailedDescription?.trim() ? `用户已有草稿：【${editingCard.detailedDescription}】\n请在此基础上丰富` : '请为该角色撰写'}详细背景档案（外貌身材、日常穿着、过往经历、隐秘爱好与弱点）。直接输出详细设定文本。`;
-          break;
-        case 'suggestedReplies':
-          prompt = `${summary}\n\n${editingCard.firstMessage ? `开场白：${editingCard.firstMessage}\n` : ''}请为玩家构思 3 到 4 条接下来可以回复的内容（每行一条，玩家第一人称视角），涵盖不同互动态度。每行一条直接输出。`;
-          break;
-        case 'lorebook':
-          prompt = `${summary}\n\n请为该角色构思一条扩充世界观的专属世界书条目。必须严格以 JSON 格式输出，包含 keywords 数组和 content 文本：\n{"keywords": ["关键词1", "关键词2"], "content": "条目详细剧情设定内容"}\n只输出合法的 JSON 代码，不要任何额外说明。`;
-          break;
-      }
-
-      const reply = await executeAiCompletion(prompt, systemPrompt, controller.signal);
+      const { runGenerateSingleCardFieldRuntime } = await import('./tavernCardsAiWriterRuntime');
+      const { cleaned, displayName } = await runGenerateSingleCardFieldRuntime({
+        card: editingCard,
+        fieldKey,
+        tavernConfig: store.getTavernModelConfig(),
+        llmConfig,
+        signal: controller.signal,
+      });
       if (controller.signal.aborted) return;
-
-      const cleaned = reply.replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/i, '').trim();
 
       if (fieldKey === 'name') {
         const cleanName = cleaned.replace(/["'“”‘’]/g, '').trim().slice(0, 100);
@@ -1385,7 +1177,7 @@ export const TavernCardsTab: React.FC<Props> = ({
         }
       }
 
-      showNotice(`AI 已生成【${getFieldDisplayName(fieldKey)}】`);
+      showNotice(`AI 已生成【${displayName}】`);
     } catch (err) {
       if (!controller.signal.aborted) {
         console.error('单字段 AI 生成失败:', err);
